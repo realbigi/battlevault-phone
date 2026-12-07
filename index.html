@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111214">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>BattleVault</title>
+<style>
+  :root { --bg:#111214; --card:#1b1d21; --line:#2a2d33; --text:#eceef1; --text2:#a8adb7; --text3:#6f7581;
+          --accent:#ff5a36; --teal:#2ec4b6; --amber:#f4b740; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 -apple-system, system-ui, sans-serif; }
+  body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); display:flex; align-items:center; gap:10px;
+           padding:12px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
+           padding:9px 13px; cursor:pointer; }
+  button.accent { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button.on { background:var(--teal); border-color:var(--teal); color:#071a18; font-weight:600; }
+  button:disabled { opacity:.45; }
+  input { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
+          padding:10px 12px; width:100%; }
+  main { padding:12px 14px 90px; }
+  .muted { color:var(--text3); font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .list > div { display:flex; gap:10px; align-items:center; padding:12px; background:var(--card);
+                border:1px solid var(--line); border-radius:12px; margin-bottom:8px; }
+  .list .grow { flex:1; min-width:0; }
+  .list .t { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:20px; background:#262930; color:var(--text2); white-space:nowrap; }
+  .pill.warn { background:#3a2c12; color:var(--amber); }
+  .tabs { display:flex; gap:6px; margin-bottom:12px; overflow-x:auto; }
+  .tabs button { padding:6px 12px; font-size:13px; white-space:nowrap; }
+  video { width:100%; max-height:58vh; background:#000; border-radius:12px; display:block; }
+  .stars { display:flex; gap:4px; justify-content:center; margin:12px 0; }
+  .stars button { font-size:28px; background:none; border:none; padding:2px 6px; color:var(--text3); }
+  .stars button.lit { color:var(--amber); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .chips button { padding:6px 11px; font-size:14px; border-radius:20px; }
+  .section { margin-top:14px; }
+  .section > .lbl { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--text3); margin-bottom:4px; }
+  .bar { position:fixed; left:0; right:0; bottom:0; display:flex; gap:8px; padding:10px 14px calc(10px + env(safe-area-inset-bottom));
+         background:rgba(17,18,20,.96); border-top:1px solid var(--line); }
+  .bar button { flex:1; }
+  .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#2b2f36; padding:10px 16px;
+           border-radius:10px; font-size:14px; z-index:20; max-width:90vw; }
+  .center { text-align:center; padding:40px 10px; }
+
+  /* ── focus view: the clip fills the phone, controls float over it ── */
+  body.focus header { display:none; }
+  body.focus { overflow:hidden; }
+  #stage { position:fixed; inset:0; background:#000; z-index:1; }
+  #stage video { width:100%; height:100%; max-height:none; object-fit:contain; border-radius:0; }
+  #stage .top { position:absolute; top:0; left:0; right:0; display:flex; gap:8px; align-items:center;
+                padding:calc(8px + env(safe-area-inset-top)) 10px 18px;
+                background:linear-gradient(rgba(0,0,0,.7), transparent); }
+  #stage .top .ttl { flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 1px 3px #000; }
+  #stage .top button { background:rgba(30,32,36,.75); border-color:rgba(255,255,255,.12); padding:7px 12px; }
+  #stage .msg { position:absolute; top:46%; left:0; right:0; text-align:center; color:var(--text2); padding:0 30px; pointer-events:none; }
+  body.focus main { position:fixed; left:0; right:0; bottom:calc(64px + env(safe-area-inset-bottom)); z-index:3;
+                    max-height:42vh; overflow-y:auto; padding:6px 14px 10px;
+                    background:linear-gradient(transparent, rgba(10,10,12,.88) 26px); }
+  body.focus .bar { z-index:3; background:rgba(10,10,12,.9); }
+  body.focus .stars { margin:2px 0 4px; }
+  body.focus .section { margin-top:6px; }
+  body.focus .chips button { background:rgba(30,32,36,.8); }
+  body.focus .chips button.on { background:var(--teal); }
+  body.focus input { background:rgba(30,32,36,.85); }
+  body.focus.min main, body.focus.min .bar { display:none; }
+  /* panel open: the clip plays in the space above it; ▾ watch gives it the whole screen */
+  body.focus:not(.min) #stage video { height:calc(100% - 42vh - 64px - env(safe-area-inset-bottom)); margin-top:env(safe-area-inset-top); }
+  @media (orientation: landscape) { body.focus #stage video { height:100%; margin:0; } }
+  @media (orientation: landscape) { body.focus main, body.focus .bar { display:none; } }
+</style>
+</head>
+<body>
+<header><button id="back" hidden>‹</button><h1 id="title">BattleVault</h1><button id="sync">⟳</button></header>
+<main id="main"></main>
+<div id="bar" class="bar" hidden></div>
+<script>
+/*
+ * BattleVault phone — rate, name and sort clips from anywhere.
+ * Reads the laptop's snapshot.json from pCloud, streams the 720p preview
+ * copies straight from pCloud, and writes every edit as a small JSON file into
+ * the pCloud edits/ folder. The laptop applies those when it's next on.
+ * Everything works offline: the snapshot is cached and edits wait in a queue.
+ */
+const LS = k => JSON.parse(localStorage.getItem("bv_" + k) || "null");
+const SS = (k, v) => localStorage.setItem("bv_" + k, JSON.stringify(v));
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let cfg = LS("cfg") || {};            // { cid, folder, token, host }
+let snap = null;                     // laptop snapshot
+let queue = LS("queue") || [];       // edits not yet uploaded
+let sent = LS("sent") || [];         // uploaded edits the snapshot may not include yet
+let view = { name: "events" };
+let filter = LS("filter") || "todo";
+let focusMin = LS("min") || false;     // focus view with the edit panel hidden
+
+function toast(t) {
+  const d = document.createElement("div"); d.className = "toast"; d.textContent = t;
+  document.body.appendChild(d); setTimeout(() => d.remove(), 2600);
+}
+
+// ── setup: link from the laptop (?cid=…&folder=…) and pCloud sign-in ──
+(function readSetup() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("cid")) { cfg.cid = q.get("cid"); cfg.folder = q.get("folder") || cfg.folder; }
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("access_token")) {
+    cfg.token = h.get("access_token");
+    cfg.host = h.get("hostname") || (h.get("locationid") === "2" ? "eapi.pcloud.com" : "api.pcloud.com");
+  }
+  SS("cfg", cfg);
+  if (q.toString() || location.hash) history.replaceState(null, "", location.pathname);
+})();
+
+function signIn() {
+  const redirect = location.origin + location.pathname;
+  location.href = "https://my.pcloud.com/oauth2/authorize?" + new URLSearchParams(
+    { client_id: cfg.cid, response_type: "token", redirect_uri: redirect });
+}
+
+// ── pCloud API ──
+async function api(method, params = {}, body) {
+  const u = `https://${cfg.host}/${method}?` + new URLSearchParams({ access_token: cfg.token, ...params });
+  const r = await fetch(u, body ? { method: "POST", body } : {});
+  const j = await r.json();
+  if (j.result !== 0) {
+    if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
+    throw new Error(j.error || "pCloud error " + j.result);
+  }
+  return j;
+}
+async function fileUrl(path) {
+  const j = await api("getfilelink", { path });
+  return "https://" + j.hosts[0] + j.path;
+}
+
+// ── snapshot (cached for offline) ──
+async function loadCached() {
+  try { const c = await caches.open("bv-data"); const r = await c.match("snapshot"); if (r) snap = await r.json(); } catch {}
+}
+async function pull() {
+  const url = await fileUrl(cfg.folder + "/snapshot.json");
+  const txt = await (await fetch(url)).text();
+  snap = JSON.parse(txt);
+  const c = await caches.open("bv-data");
+  await c.put("snapshot", new Response(txt, { headers: { "content-type": "application/json" } }));
+  // edits the laptop has applied are in the snapshot now
+  const done = new Set(snap.done || []);
+  sent = sent.filter(o => !done.has(o.batch));
+  SS("sent", sent);
+}
+async function push() {
+  if (!queue.length) return 0;
+  const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: queue };
+  const name = new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 6) + ".json";
+  const fd = new FormData();
+  fd.append("file", new Blob([JSON.stringify(batch)], { type: "application/json" }), name);
+  await api("uploadfile", { path: cfg.folder + "/edits", filename: name, nopartial: 1 }, fd);
+  const n = queue.length;
+  sent = sent.concat(queue.map(o => ({ ...o, batch: name })));
+  queue = []; SS("queue", queue); SS("sent", sent);
+  return n;
+}
+async function sync(quiet) {
+  if (!cfg.token) return render();
+  $("#sync").disabled = true;
+  const before = snap?.at;
+  try {
+    const n = await push();
+    await pull();
+    if (!quiet) toast(n ? `⬆ ${n} edit${n > 1 ? "s" : ""} sent — the laptop applies them when it's on` : "✓ Up to date");
+  } catch (e) {
+    if (!quiet) toast(navigator.onLine ? "Sync: " + e.message : "Offline — edits stay on the phone");
+  }
+  $("#sync").disabled = false;
+  // never redraw under the user's fingers (search box, picked names) unless the data changed
+  if (view.name !== "clip" || snap?.at !== before) render(); else updateSyncBtn();
+}
+
+// ── edits: queued locally, shown immediately ──
+function edit(op) {
+  op.ts = new Date().toISOString();
+  // newest edit of the same kind on the same clip replaces the older one
+  queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id));
+  queue.push(op); SS("queue", queue);
+  updateSyncBtn();
+  if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 4000); }
+}
+function people() {
+  const extra = sent.concat(queue).filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id, name: o.name, ig: o.ig || "", pending: true }));
+  return (snap?.people || []).concat(extra);
+}
+function clip(id) {
+  const f = { ...snap.files.find(x => x.id === id) };
+  for (const o of sent.concat(queue)) {
+    if (o.file_id !== id) continue;
+    if (o.op === "rate") f.rating = o.rating;
+    if (o.op === "assign") { f.people = o.people.map(realId); f.legacy = false; if (o.round) f.round = o.round; }
+    if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; }
+  }
+  return f;
+}
+const realId = id => snap?.idmap?.[id] || id;
+const personName = id => people().find(p => p.id === realId(id) || p.id === id)?.name || "?";
+
+// ── views ──
+function go(v) { view = v; render(); window.scrollTo(0, 0); }
+function updateSyncBtn() { $("#sync").textContent = queue.length ? `⟳ ${queue.length}` : "⟳"; }
+
+function render() {
+  updateSyncBtn();
+  const main = $("#main"), bar = $("#bar");
+  bar.hidden = true; $("#back").hidden = view.name === "events";
+  document.body.classList.toggle("focus", view.name === "clip" && !!snap && !!cfg.token);
+  if (view.name !== "clip") $("#stage")?.remove();
+  if (!cfg.cid || !cfg.folder) {
+    $("#title").textContent = "BattleVault";
+    main.innerHTML = `<div class="center"><p>Open this app from the QR code in BattleVault → Settings → 📱 Phone app.</p>
+      <p class="muted">That link tells the app which pCloud folder to sync with.</p></div>`;
+    return;
+  }
+  if (!cfg.token) {
+    main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
+      <button class="accent" id="signin">Sign in with pCloud</button></div>`;
+    $("#signin").onclick = signIn; return;
+  }
+  if (!snap) {
+    main.innerHTML = `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
+    return;
+  }
+  if (view.name === "events") return renderEvents(main);
+  if (view.name === "event") return renderEvent(main);
+  if (view.name === "clip") return renderClip(main, bar);
+}
+
+function evStats(eid) {
+  const fs = snap.files.filter(f => f.e === eid).map(f => clip(f.id));
+  return { total: fs.length, unnamed: fs.filter(f => !f.people.length).length, unrated: fs.filter(f => !f.rating).length };
+}
+
+function renderEvents(main) {
+  $("#title").textContent = "BattleVault";
+  const evs = snap.events.filter(e => snap.files.some(f => f.e === e.id));
+  const active = evs.filter(e => !e.backlog), backlog = evs.filter(e => e.backlog);
+  const row = e => { const s = evStats(e.id);
+    return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
+      <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
+      ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
+  main.innerHTML = `<div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
+      ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
+    <div class="list">${active.map(row).join("")}</div>
+    ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}`;
+  main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
+}
+
+function eventClips(eid) {
+  const fs = snap.files.filter(f => f.e === eid).map(f => clip(f.id));
+  const by = { todo: f => !f.people.length, unrated: f => !f.rating, all: () => true, best: f => f.rating >= 4 }[filter];
+  return fs.filter(by).sort((a, b) => (a.round || "").localeCompare(b.round || "") || a.name.localeCompare(b.name));
+}
+
+function renderEvent(main) {
+  const ev = snap.events.find(e => e.id === view.e);
+  $("#title").textContent = ev.short || ev.name;
+  const fs = eventClips(ev.id);
+  const tabs = [["todo", "To name"], ["unrated", "Unrated"], ["best", "★ 4+"], ["all", "All"]];
+  main.innerHTML = `<div class="tabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="list">${fs.map(f => `<div data-c="${f.id}"><div class="grow">
+        <div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
+        <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}
+          ${!f.people.length && f.props.length ? " · 💡 " + esc(f.props[0].name) : ""}</div></div></div>`).join("")
+      || `<div class="muted">Nothing here 🎉</div>`}</div>`;
+  main.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; SS("filter", filter); render(); });
+  main.querySelectorAll("[data-c]").forEach(d => d.onclick = () => go({ name: "clip", e: ev.id, id: d.dataset.c, list: fs.map(f => f.id) }));
+}
+
+async function renderClip(main, bar) {
+  const f = clip(view.id), ev = snap.events.find(e => e.id === f.e);
+  const title = f.people.length ? f.people.map(personName).join(" & ") : f.name;
+  const i = view.list.indexOf(view.id);
+  const step = d => { if (view.list[i + d]) go({ ...view, id: view.list[i + d], pick: null }); };
+  let stage = $("#stage");
+  const fresh = !stage || stage.dataset.id !== f.id;
+  if (fresh) {
+    stage?.remove();
+    stage = document.createElement("div"); stage.id = "stage"; stage.dataset.id = f.id;
+    stage.innerHTML = `<video id="vid" controls playsinline autoplay preload="auto"></video><div class="msg" id="vmsg"></div>
+      <div class="top"><button id="fback">‹</button><div class="ttl"></div>
+        <span class="muted" id="fpos"></span><button id="fsync"></button><button id="fmin"></button></div>`;
+    document.body.prepend(stage);
+    $("#fback").onclick = () => go({ name: "event", e: view.e });
+    $("#fsync").onclick = () => sync(false);
+    $("#fmin").onclick = () => { focusMin = !focusMin; SS("min", focusMin); render(); };
+    // swipe left / right on the video for the next / previous clip
+    let x0 = null, y0 = null;
+    stage.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    stage.addEventListener("touchend", e => {
+      if (x0 === null) return;
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+    }, { passive: true });
+    loadVideo(f);
+  }
+  stage.querySelector(".ttl").textContent = title;
+  $("#fpos").textContent = `${i + 1}/${view.list.length}`;
+  $("#fsync").textContent = queue.length ? `⟳ ${queue.length}` : "⟳";
+  $("#fmin").textContent = focusMin ? "▴ edit" : "▾ watch";
+  document.body.classList.toggle("min", focusMin);
+  // every place a clip can go in this event: the bracket, each category's
+  // rounds, and whatever this event's clips already use (Vibes, Judge Demos…)
+  const spots = new Map();
+  const add = (cat, round) => { if (cat || round) spots.set(JSON.stringify([cat || null, round || null]), { cat: cat || null, round: round || null }); };
+  (ev.bracket || []).forEach(r => add(null, r));
+  ev.categories.forEach(c => c.rounds.length ? c.rounds.forEach(r => add(c.name, r)) : add(c.name, null));
+  snap.files.forEach(x => x.e === ev.id && add(x.cat, x.round));
+  const rounds = [...spots.values()];
+  const here = r => (r.cat || null) === (f.cat || null) && (r.round || null) === (f.round || null);
+  view.pick = view.pick || [...f.people];
+  const props = f.props.filter(p => !view.pick.includes(p.id));
+  main.innerHTML = `
+    <div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-r="${n}" class="${f.rating >= n ? "lit" : ""}">★</button>`).join("")}</div>
+    <div class="section"><div class="lbl">Who</div>
+      <div class="chips">${view.pick.map(id => `<button class="on" data-rm="${id}">${esc(personName(id))} ✕</button>`).join("")
+        || `<span class="muted">${f.legacy ? "Old filename: " + esc(f.name) : "Nobody yet"}</span>`}</div>
+      ${props.length ? `<div class="chips">${props.map((p, i) => `<button data-p="${i}">${p.src === "filename" ? "📄" : "🎙"} ${esc(p.name)}${p.id ? "" : " (new)"}</button>`).join("")}</div>` : ""}
+      <input id="q" placeholder="Search or add a person" autocomplete="off">
+      <div class="chips" id="hits"></div>
+    </div>
+    <div class="section"><div class="lbl">Round</div>
+      <div class="chips">${rounds.map((r, k) => `<button data-rd="${k}" class="${here(r) ? "on" : ""}">${esc([r.cat, r.round].filter(Boolean).join(" / "))}</button>`).join("")}</div>
+    </div>`;
+  bar.hidden = false;
+  const changed = JSON.stringify(view.pick) !== JSON.stringify(f.people);
+  bar.innerHTML = `<button id="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button>
+    <button id="save" class="accent" ${view.pick.length && changed ? "" : "disabled"}>✓ Save name</button>
+    <button id="next" ${i >= view.list.length - 1 ? "disabled" : ""}>Next ›</button>`;
+
+  $("#prev").onclick = () => step(-1);
+  $("#next").onclick = () => step(1);
+  $("#save").onclick = () => {
+    edit({ op: "assign", file_id: f.id, people: view.pick });
+    toast("Named ✓");
+    if (i < view.list.length - 1) step(1); else go({ name: "event", e: f.e });
+  };
+  main.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
+    const r = +b.dataset.r; edit({ op: "rate", file_id: f.id, rating: f.rating === r ? null : r }); render();
+  });
+  main.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { view.pick = view.pick.filter(x => x !== b.dataset.rm); render(); });
+  main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
+    const p = props[+b.dataset.p];
+    const known = p.id || people().find(x => x.name.toLowerCase() === p.name.toLowerCase())?.id;
+    view.pick.push(known || newPerson(p.name)); render();
+  });
+  main.querySelectorAll("[data-rd]").forEach(b => b.onclick = () => {
+    const r = rounds[+b.dataset.rd];
+    edit({ op: "round", file_id: f.id, round: r.round, cat: r.cat || "" }); render();
+  });
+  const q = $("#q"), hits = $("#hits");
+  q.oninput = () => {
+    const t = q.value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!t) { hits.innerHTML = ""; return; }
+    const m = people().filter(p => p.name.toLowerCase().replace(/[^a-z0-9]/g, "").includes(t) && !view.pick.includes(p.id)).slice(0, 8);
+    hits.innerHTML = m.map(p => `<button data-h="${p.id}">${esc(p.name)}</button>`).join("") +
+      `<button data-new="1">＋ “${esc(q.value.trim())}”</button>`;
+    hits.querySelectorAll("[data-h]").forEach(b => b.onclick = () => { view.pick.push(b.dataset.h); render(); });
+    hits.querySelector("[data-new]").onclick = () => { view.pick.push(newPerson(q.value.trim())); render(); };
+  };
+
+}
+
+// stream: 720p preview first, then the watermarked render. Retries a few
+// times — border-area signal comes and goes.
+async function loadVideo(f) {
+  const vid = $("#vid"), msg = $("#vmsg");
+  const src = f.pv || f.wm || f.og;
+  for (let t = 0; t < 4; t++) {
+    if ($("#stage")?.dataset.id !== f.id) return;          // moved on meanwhile
+    if (!navigator.onLine) { msg.textContent = "Offline — video needs signal. Rating and naming still work."; }
+    else try {
+      vid.src = await fileUrl(src);
+      msg.textContent = "";
+      if (!f.pv) toast("No preview copy yet — streaming the full render");
+      return;
+    } catch (e) { msg.textContent = "Can't stream: " + e.message; }
+    await new Promise(r => setTimeout(r, 3000 * (t + 1)));
+  }
+}
+
+function newPerson(name) {
+  const temp_id = "new_" + Math.random().toString(36).slice(2, 10);
+  edit({ op: "person", temp_id, name });
+  return temp_id;
+}
+
+$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e } : { name: "events" });
+$("#sync").onclick = () => sync(false);
+addEventListener("online", () => sync(true));
+
+(async () => {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  await loadCached();
+  render();
+  if (cfg.token && navigator.onLine) sync(true);
+})();
+</script>
+</body>
+</html>
