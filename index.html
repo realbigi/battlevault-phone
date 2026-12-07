@@ -123,7 +123,8 @@ function toast(t) {
 })();
 
 function signIn() {
-  const redirect = location.origin + location.pathname;
+  // must match the Redirect URI registered in the pCloud app exactly
+  const redirect = location.origin + location.pathname.replace(/index\.html$/, "");
   location.href = "https://my.pcloud.com/oauth2/authorize?" + new URLSearchParams(
     { client_id: cfg.cid, response_type: "token", redirect_uri: redirect });
 }
