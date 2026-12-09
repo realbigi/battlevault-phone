@@ -115,7 +115,7 @@ function toast(t) {
   if (q.get("cid")) { cfg.cid = q.get("cid"); cfg.folder = q.get("folder") || cfg.folder; }
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("access_token")) {
-    cfg.token = h.get("access_token");
+    cfg.token = h.get("access_token"); cfg.tkind = "oauth";
     cfg.host = h.get("hostname") || (h.get("locationid") === "2" ? "eapi.pcloud.com" : "api.pcloud.com");
   }
   SS("cfg", cfg);
@@ -129,9 +129,31 @@ function signIn() {
     { client_id: cfg.cid, response_type: "token", redirect_uri: redirect });
 }
 
+// Sign-in with pCloud e-mail + password, straight from this phone to pCloud
+// (the pCloud app only allows the "code" OAuth flow, which needs a server).
+// Nothing goes through the laptop; the phone keeps only pCloud's session key.
+async function pcloudLogin(email, password, tfaCode, tfaToken) {
+  for (const host of ["eapi.pcloud.com", "api.pcloud.com"]) {
+    let j;
+    if (tfaToken) {
+      const b = new URLSearchParams({ token: tfaToken, code: tfaCode, trustdevice: "1" });
+      j = await (await fetch(`https://${host}/tfa_login`, { method: "POST", body: b })).json();
+    } else {
+      const b = new URLSearchParams({ getauth: "1", logout: "1", username: email, password, device: "BattleVault phone" });
+      j = await (await fetch(`https://${host}/userinfo`, { method: "POST", body: b })).json();
+    }
+    if (j.result === 0 && j.auth) return { host, auth: j.auth };
+    if (j.result === 2297) return { host, tfa: j.token };          // two-factor code needed
+    if (j.result === 2321 || j.result === 2000 && host === "eapi.pcloud.com" && !tfaToken) continue; // other region
+    throw new Error(j.error || "pCloud error " + j.result);
+  }
+  throw new Error("pCloud didn't accept that e-mail / password.");
+}
+
 // ── pCloud API ──
 async function api(method, params = {}, body) {
-  const u = `https://${cfg.host}/${method}?` + new URLSearchParams({ access_token: cfg.token, ...params });
+  const key = cfg.tkind === "auth" ? "auth" : "access_token";
+  const u = `https://${cfg.host}/${method}?` + new URLSearchParams({ [key]: cfg.token, ...params });
   const r = await fetch(u, body ? { method: "POST", body } : {});
   const j = await r.json();
   if (j.result !== 0) {
@@ -232,8 +254,25 @@ function render() {
   }
   if (!cfg.token) {
     main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
-      <button class="accent" id="signin">Sign in with pCloud</button></div>`;
-    $("#signin").onclick = signIn; return;
+      <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
+        <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
+        <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>
+        <input id="pl-tfa" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from your authenticator" style="display:none">
+        <button class="accent" id="pl-go">Sign in</button>
+        <div id="pl-msg" class="muted"></div>
+      </form>
+      <p class="muted" style="font-size:12px">Goes straight from this phone to pCloud. The app only keeps pCloud's sign-in key on this phone.</p></div>`;
+    let tfa = null;
+    $("#pl").onsubmit = async e => {
+      e.preventDefault(); $("#pl-go").disabled = true; $("#pl-msg").textContent = "Signing in…";
+      try {
+        const r = await pcloudLogin($("#pl-mail").value.trim(), $("#pl-pw").value, $("#pl-tfa").value.trim(), tfa && tfa.tfa);
+        if (r.tfa) { tfa = r; $("#pl-tfa").style.display = ""; $("#pl-tfa").focus(); $("#pl-msg").textContent = "Enter the code from your authenticator app."; }
+        else { cfg.token = r.auth; cfg.host = r.host; cfg.tkind = "auth"; SS("cfg", cfg); sync(true); render(); return; }
+      } catch (err) { $("#pl-msg").textContent = err.message; }
+      $("#pl-go").disabled = false;
+    };
+    return;
   }
   if (!snap) {
     main.innerHTML = `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
