@@ -132,19 +132,26 @@ function signIn() {
 // Sign-in with pCloud e-mail + password, straight from this phone to pCloud
 // (the pCloud app only allows the "code" OAuth flow, which needs a server).
 // Nothing goes through the laptop; the phone keeps only pCloud's session key.
-async function pcloudLogin(email, password, tfaCode, tfaToken) {
-  for (const host of ["eapi.pcloud.com", "api.pcloud.com"]) {
+async function pcloudLogin(email, password, code, pending) {
+  // pending: { host, tfa } after pCloud asked for an authenticator code (2297),
+  // or { host, ask: true } after it asked for a login code (1022 "Please provide
+  // 'code'" — e.g. the e-mailed code for a new device); then send it along.
+  const hosts = pending ? [pending.host] : ["eapi.pcloud.com", "api.pcloud.com"];
+  for (const host of hosts) {
     let j;
-    if (tfaToken) {
-      const b = new URLSearchParams({ token: tfaToken, code: tfaCode, trustdevice: "1" });
+    if (pending && pending.tfa) {
+      const b = new URLSearchParams({ token: pending.tfa, code, trustdevice: "1" });
       j = await (await fetch(`https://${host}/tfa_login`, { method: "POST", body: b })).json();
     } else {
-      const b = new URLSearchParams({ getauth: "1", logout: "1", username: email, password, device: "BattleVault phone" });
-      j = await (await fetch(`https://${host}/userinfo`, { method: "POST", body: b })).json();
+      const p = { getauth: "1", logout: "1", username: email, password, device: "BattleVault phone" };
+      if (pending && pending.ask && code) p.code = code;
+      j = await (await fetch(`https://${host}/userinfo`, { method: "POST", body: new URLSearchParams(p) })).json();
     }
     if (j.result === 0 && j.auth) return { host, auth: j.auth };
-    if (j.result === 2297) return { host, tfa: j.token };          // two-factor code needed
-    if (j.result === 2321 || j.result === 2000 && host === "eapi.pcloud.com" && !tfaToken) continue; // other region
+    if (j.result === 2297) return { host, tfa: j.token, msg: "Enter the code from your authenticator app." };
+    if (j.result === 1022 || /provide 'code'/i.test(j.error || ""))
+      return { host, ask: true, msg: pending ? "That code didn't work — check the newest e-mail from pCloud." : "pCloud wants a code for this new phone — check your e-mail (or authenticator app) and enter it." };
+    if (!pending && (j.result === 2321 || j.result === 2000 && host === "eapi.pcloud.com")) continue; // other region
     throw new Error(j.error || "pCloud error " + j.result);
   }
   throw new Error("pCloud didn't accept that e-mail / password.");
@@ -207,7 +214,7 @@ async function sync(quiet) {
   }
   $("#sync").disabled = false;
   // never redraw under the user's fingers (search box, picked names) unless the data changed
-  if (view.name !== "clip" || snap?.at !== before) render(); else updateSyncBtn();
+  if (!["clip", "person"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -257,7 +264,7 @@ function render() {
       <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
         <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
         <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>
-        <input id="pl-tfa" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from your authenticator" style="display:none">
+        <input id="pl-tfa" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from pCloud" style="display:none">
         <button class="accent" id="pl-go">Sign in</button>
         <div id="pl-msg" class="muted"></div>
       </form>
@@ -266,8 +273,8 @@ function render() {
     $("#pl").onsubmit = async e => {
       e.preventDefault(); $("#pl-go").disabled = true; $("#pl-msg").textContent = "Signing in…";
       try {
-        const r = await pcloudLogin($("#pl-mail").value.trim(), $("#pl-pw").value, $("#pl-tfa").value.trim(), tfa && tfa.tfa);
-        if (r.tfa) { tfa = r; $("#pl-tfa").style.display = ""; $("#pl-tfa").focus(); $("#pl-msg").textContent = "Enter the code from your authenticator app."; }
+        const r = await pcloudLogin($("#pl-mail").value.trim(), $("#pl-pw").value, $("#pl-tfa").value.trim(), tfa);
+        if (r.tfa || r.ask) { tfa = r; $("#pl-tfa").style.display = ""; $("#pl-tfa").focus(); $("#pl-msg").textContent = r.msg; }
         else { cfg.token = r.auth; cfg.host = r.host; cfg.tkind = "auth"; SS("cfg", cfg); sync(true); render(); return; }
       } catch (err) { $("#pl-msg").textContent = err.message; }
       $("#pl-go").disabled = false;
@@ -279,6 +286,7 @@ function render() {
     return;
   }
   if (view.name === "events") return renderEvents(main);
+  if (view.name === "person") return renderNewPerson(main);
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
 }
@@ -296,11 +304,59 @@ function renderEvents(main) {
     return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
       <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
-  main.innerHTML = `<div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
+  main.innerHTML = `<button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
+    <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="list">${active.map(row).join("")}</div>
     ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}`;
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
+  $("#np").onclick = () => go({ name: "person" });
+}
+
+// Add someone you met (name + Instagram) without a clip — lands in Contacts on
+// the laptop at the next sync. Same name already there → you say whether it's
+// the same person (then the Instagram goes onto them) or someone new.
+function renderNewPerson(main) {
+  $("#title").textContent = "New person";
+  main.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
+      <input id="pn" placeholder="Name" autocomplete="off" enterkeyhint="next">
+      <input id="pi" placeholder="Instagram (optional)" autocomplete="off" autocapitalize="none" enterkeyhint="done">
+      <div id="pdup"></div>
+      <button class="accent" id="pgo" disabled>＋ Add person</button>
+      <div class="muted" style="font-size:12px">Goes to BattleVault on the laptop with the next sync.</div>
+      <div id="pdone" class="chips"></div></div>`;
+  const n = $("#pn"), ig = $("#pi"), dup = $("#pdup"), go_ = $("#pgo");
+  let same = null;   // id of the existing person picked as "same", or "new"
+  const clean = v => v.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
+  const check = () => {
+    const t = n.value.trim().toLowerCase();
+    const hits = t ? people().filter(p => p.name.toLowerCase() === t) : [];
+    if (!hits.length) same = null;
+    dup.innerHTML = hits.length ? `<div class="muted" style="margin-bottom:6px">“${esc(n.value.trim())}” is already in BattleVault — same person?</div>
+      <div class="chips">${hits.map(p => `<button data-same="${p.id}" class="${same === p.id ? "on" : ""}">same as ${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</button>`).join("")}
+      <button data-same="new" class="${same === "new" ? "on" : ""}">no — new person</button></div>` : "";
+    dup.querySelectorAll("[data-same]").forEach(b => b.onclick = () => { same = b.dataset.same; check(); });
+    go_.disabled = !t || (hits.length && !same);
+    go_.textContent = same && same !== "new" ? (clean(ig.value) ? "✓ Save Instagram" : "✓ Nothing to add") : "＋ Add person";
+  };
+  const save = () => {
+    if (go_.disabled) return;
+    const name = n.value.trim(), handle = clean(ig.value);
+    if (same && same !== "new") {
+      if (handle) edit({ op: "ig", person: same, ig: handle });
+    } else {
+      const temp_id = "new_" + Math.random().toString(36).slice(2, 10);
+      edit({ op: "person", temp_id, name, ig: handle, force_new: same === "new" });
+    }
+    toast(name + " added ✓");
+    $("#pdone").insertAdjacentHTML("afterbegin", `<span class="pill">✓ ${esc(name)}${handle ? " @" + esc(handle) : ""}</span>`);
+    n.value = ""; ig.value = ""; same = null; check(); n.focus();
+  };
+  n.oninput = check; ig.oninput = check;
+  n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); ig.focus(); } };
+  ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+  go_.onclick = save;
+  n.focus();
 }
 
 function eventClips(eid) {
@@ -443,7 +499,7 @@ function newPerson(name) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e } : { name: "events" });
+$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e } : { name: "events" });   // person → events
 $("#sync").onclick = () => sync(false);
 addEventListener("online", () => sync(true));
 
