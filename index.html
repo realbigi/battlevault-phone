@@ -112,6 +112,18 @@ function toast(t) {
 // ── setup: link from the laptop (?cid=…&folder=…) and pCloud sign-in ──
 (function readSetup() {
   const q = new URLSearchParams(location.search);
+  // Pairing: pCloud sent us back with a one-time code → hand it to the laptop
+  // on the home network (only a private address, from the pairing QR), which
+  // swaps it for a sign-in key and sends us back here with it.
+  if (q.get("code") && q.get("state")) {
+    const [base, k] = q.get("state").split("|");
+    if (/^http:\/\/(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+:\d+$/.test(base || "") && k) {
+      document.body && (document.body.innerHTML = "<p style='padding:24px;font-family:sans-serif'>Finishing sign-in on the laptop…</p>");
+      location.replace(base + "/done?" + new URLSearchParams({ k, code: q.get("code"),
+        hostname: q.get("hostname") || "", locationid: q.get("locationid") || "" }));
+      return;
+    }
+  }
   if (q.get("cid")) { cfg.cid = q.get("cid"); cfg.folder = q.get("folder") || cfg.folder; }
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("access_token")) {
@@ -261,6 +273,9 @@ function render() {
   }
   if (!cfg.token) {
     main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
+      <p style="max-width:320px"><b>Easiest:</b> at home, on the laptop open BattleVault → Settings → 📱 Phone app →
+        <b>Pair phone</b>, and scan the QR code with this phone.</p>
+      <p class="muted" style="font-size:12px">Or with your pCloud e-mail and password:</p>
       <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
         <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
         <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>

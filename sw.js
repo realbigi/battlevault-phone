@@ -1,6 +1,6 @@
 // App shell cache — the phone app opens with no signal. Videos and pCloud API
 // calls always go to the network (they aren't cached here).
-const SHELL = "bv-shell-v4";
+const SHELL = "bv-shell-v5";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(
