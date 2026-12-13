@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<meta name="referrer" content="no-referrer"><!-- pCloud refuses file links fetched with a foreign Referer ("invalid link referer") -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111214">
@@ -175,7 +176,7 @@ async function pcloudLogin(email, password, code, pending) {
 async function api(method, params = {}, body) {
   const key = cfg.tkind === "auth" ? "auth" : "access_token";
   const u = `https://${cfg.host}/${method}?` + new URLSearchParams({ [key]: cfg.token, ...params });
-  const r = await fetch(u, body ? { method: "POST", body } : {});
+  const r = await fetch(u, body ? { method: "POST", body, referrerPolicy: "no-referrer" } : { referrerPolicy: "no-referrer" });
   const j = await r.json();
   if (j.result !== 0) {
     if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
@@ -194,7 +195,7 @@ async function loadCached() {
 }
 async function pull() {
   const url = await fileUrl(cfg.folder + "/snapshot.json");
-  const txt = await (await fetch(url)).text();
+  const txt = await (await fetch(url, { referrerPolicy: "no-referrer" })).text();
   snap = JSON.parse(txt);
   const c = await caches.open("bv-data");
   await c.put("snapshot", new Response(txt, { headers: { "content-type": "application/json" } }));
