@@ -125,6 +125,8 @@ function toast(t) {
     }
   }
   if (q.get("cid")) { cfg.cid = q.get("cid"); cfg.folder = q.get("folder") || cfg.folder; }
+  // 13 Dec 2026: the phone folder moved to Dancebigi — follow it
+  if (!cfg.folder || /^\/?01_Private\/BattleVault\/phone\/?$/i.test(cfg.folder)) cfg.folder = "/Dancebigi/BattleVault/phone";
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("access_token")) {
     cfg.token = h.get("access_token"); cfg.tkind = "oauth";
@@ -213,6 +215,7 @@ async function push() {
   queue = []; SS("queue", queue); SS("sent", sent);
   return n;
 }
+let loadError = "";
 async function sync(quiet) {
   if (!cfg.token) return render();
   $("#sync").disabled = true;
@@ -220,8 +223,10 @@ async function sync(quiet) {
   try {
     const n = await push();
     await pull();
+    loadError = "";
     if (!quiet) toast(n ? `⬆ ${n} edit${n > 1 ? "s" : ""} sent — the laptop applies them when it's on` : "✓ Up to date");
   } catch (e) {
+    loadError = navigator.onLine ? `${e.message} (folder ${cfg.folder})` : "";
     if (!quiet) toast(navigator.onLine ? "Sync: " + e.message : "Offline — edits stay on the phone");
   }
   $("#sync").disabled = false;
@@ -297,7 +302,12 @@ function render() {
     return;
   }
   if (!snap) {
-    main.innerHTML = `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
+    main.innerHTML = loadError
+      ? `<div class="center"><p>Couldn't load from pCloud:</p><p class="muted">${esc(loadError)}</p>
+           <button class="accent" id="retry">Try again</button>
+           <p class="muted" style="font-size:12px;margin-top:18px">Still stuck? On the laptop: BattleVault → Settings → 📱 Pair phone, and scan again.</p></div>`
+      : `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
+    if (loadError) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
     return;
   }
   if (view.name === "events") return renderEvents(main);
