@@ -164,34 +164,6 @@ function signIn() {
     { client_id: cfg.cid, response_type: "token", redirect_uri: redirect });
 }
 
-// Sign-in with pCloud e-mail + password, straight from this phone to pCloud
-// (the pCloud app only allows the "code" OAuth flow, which needs a server).
-// Nothing goes through the laptop; the phone keeps only pCloud's session key.
-async function pcloudLogin(email, password, code, pending) {
-  // pending: { host, tfa } after pCloud asked for an authenticator code (2297),
-  // or { host, ask: true } after it asked for a login code (1022 "Please provide
-  // 'code'" — e.g. the e-mailed code for a new device); then send it along.
-  const hosts = pending ? [pending.host] : ["eapi.pcloud.com", "api.pcloud.com"];
-  for (const host of hosts) {
-    let j;
-    if (pending && pending.tfa) {
-      const b = new URLSearchParams({ token: pending.tfa, code, trustdevice: "1" });
-      j = await (await fetch(`https://${host}/tfa_login`, { method: "POST", body: b })).json();
-    } else {
-      const p = { getauth: "1", logout: "1", username: email, password, device: "BattleVault phone" };
-      if (pending && pending.ask && code) p.code = code;
-      j = await (await fetch(`https://${host}/userinfo`, { method: "POST", body: new URLSearchParams(p) })).json();
-    }
-    if (j.result === 0 && j.auth) return { host, auth: j.auth };
-    if (j.result === 2297) return { host, tfa: j.token, msg: "Enter the code from your authenticator app." };
-    if (j.result === 1022 || /provide 'code'/i.test(j.error || ""))
-      return { host, ask: true, msg: pending ? "That code didn't work — check the newest e-mail from pCloud." : "pCloud wants a code for this new phone — check your e-mail (or authenticator app) and enter it." };
-    if (!pending && (j.result === 2321 || j.result === 2000 && host === "eapi.pcloud.com")) continue; // other region
-    throw new Error(j.error || "pCloud error " + j.result);
-  }
-  throw new Error("pCloud didn't accept that e-mail / password.");
-}
-
 // ── pCloud API ──
 async function api(method, params = {}, upload) {
   const key = cfg.tkind === "auth" ? "auth" : "access_token";
@@ -331,38 +303,16 @@ function render() {
            <a class="accent btnlink" href="${INSTALL_URL}">📲 Get the app</a></div>`;
     return;
   }
-  if (!cfg.folder) {
+  if (!cfg.folder || !cfg.token) {     // not set up yet: the laptop's QR does it (sign-in in the browser)
     $("#title").textContent = "BattleVault";
-    main.innerHTML = `<div class="center"><p>Open this app from the QR code in BattleVault → Settings → 📱 Phone app.</p>
-      <p class="muted">That link tells the app which pCloud folder to sync with.</p></div>`;
-    return;
-  }
-  if (!cfg.token) {
-    main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
-      <ol style="text-align:left;max-width:330px;line-height:1.6;padding-left:20px">
+    main.innerHTML = `<div class="center"><p style="font-size:18px">Connect the app to your pCloud — once.</p>
+      <ol style="text-align:left;max-width:330px;line-height:1.7;padding-left:20px">
         <li>On the laptop: BattleVault → Settings → 📱 Phone app → <b>Set up phone</b></li>
         <li>Scan the QR code with this phone's camera</li>
-        <li>Sign in on pCloud's page (Google works)</li>
-        <li>Tap <b>📲 Open in the BattleVault app</b></li></ol>
-      <p class="muted" style="font-size:12px;margin-top:14px">Only if your pCloud account has its own password:</p>
-      <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
-        <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
-        <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>
-        <input id="pl-tfa" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from pCloud" style="display:none">
-        <button class="accent" id="pl-go">Sign in</button>
-        <div id="pl-msg" class="muted"></div>
-      </form>
-      <p class="muted" style="font-size:12px">Goes straight from this phone to pCloud. The app only keeps pCloud's sign-in key on this phone.</p></div>`;
-    let tfa = null;
-    $("#pl").onsubmit = async e => {
-      e.preventDefault(); $("#pl-go").disabled = true; $("#pl-msg").textContent = "Signing in…";
-      try {
-        const r = await pcloudLogin($("#pl-mail").value.trim(), $("#pl-pw").value, $("#pl-tfa").value.trim(), tfa);
-        if (r.tfa || r.ask) { tfa = r; $("#pl-tfa").style.display = ""; $("#pl-tfa").focus(); $("#pl-msg").textContent = r.msg; }
-        else { cfg.token = r.auth; cfg.host = r.host; cfg.tkind = "auth"; SS("cfg", cfg); sync(true); render(); return; }
-      } catch (err) { $("#pl-msg").textContent = err.message; }
-      $("#pl-go").disabled = false;
-    };
+        <li>Tap <b>2 · Sign in to pCloud</b> and sign in (Google works)</li>
+        <li>Tap <b>📲 Open in the BattleVault app</b> — done</li></ol>
+      <p class="muted" style="font-size:12px;max-width:320px">The sign-in happens in the phone's browser on pCloud's own page;
+        this app never sees your password.</p></div>`;
     return;
   }
   if (!snap) {
@@ -370,7 +320,7 @@ function render() {
       ? `<div class="center"><p>Couldn't load from pCloud:</p><p class="muted">${esc(loadError)}</p>
            <button class="accent" id="retry">Try again</button>
            <p class="muted" style="font-size:12px;margin-top:18px">Still stuck? Sign in again:
-             <a href="#" id="repw">forget this sign-in</a>, then pair with the laptop.</p></div>`
+             <a href="#" id="repw">forget this sign-in</a>, then “Set up phone” on the laptop again.</p></div>`
       : `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
     if ($("#retry")) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
     if ($("#repw")) $("#repw").onclick = e => { e.preventDefault(); cfg.token = null; cfg.tkind = null; SS("cfg", cfg); loadError = ""; render(); };
