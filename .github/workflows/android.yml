@@ -1,0 +1,49 @@
+# Builds the BattleVault Android app (android/) and publishes it as the latest
+# release: https://github.com/realbigi/battlevault-phone/releases/latest/download/battlevault.apk
+# The screens themselves are the web app in this repo (GitHub Pages) — changing
+# those needs no new APK. Only changes to android/ build a new one.
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Signing key
+        run: echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+
+      - name: Build
+        run: gradle -p android assembleRelease -PversionCode=${{ github.run_number }} --no-daemon
+        env:
+          KS_FILE: ${{ runner.temp }}/release.p12
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
+      - run: cp android/app/build/outputs/apk/release/app-release.apk battlevault.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-v${{ github.run_number }}
+          name: BattleVault app ${{ github.run_number }}
+          files: battlevault.apk
+          make_latest: 'true'
