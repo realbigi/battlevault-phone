@@ -324,7 +324,7 @@ function render() {
            <p>Now hand the sign-in to the app:</p>
            <a class="accent btnlink" href="${esc(ANDROID ? intent : INSTALL_URL)}">📲 Open in the BattleVault app</a>
            <p class="muted" style="font-size:12px;margin-top:18px">No app yet? <a href="${INSTALL_URL}">Install it first</a>,
-             then press “Pair phone” on the laptop and scan again.</p></div>`
+             then press “Set up phone” on the laptop and scan again.</p></div>`
       : `<div class="center"><p>BattleVault on the phone is an Android app now.</p>
            <p class="muted" style="max-width:330px">pCloud doesn't let websites open your clips — the app can, the same way
              BattleVault on the laptop does.</p>
@@ -340,7 +340,7 @@ function render() {
   if (!cfg.token) {
     main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
       <ol style="text-align:left;max-width:330px;line-height:1.6;padding-left:20px">
-        <li>On the laptop: BattleVault → Settings → 📱 Phone app → <b>Pair phone</b></li>
+        <li>On the laptop: BattleVault → Settings → 📱 Phone app → <b>Set up phone</b></li>
         <li>Scan the QR code with this phone's camera</li>
         <li>Sign in on pCloud's page (Google works)</li>
         <li>Tap <b>📲 Open in the BattleVault app</b></li></ol>
