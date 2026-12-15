@@ -193,9 +193,26 @@ async function fileUrl(path) {
 async function loadCached() {
   try { const c = await caches.open("bv-data"); const r = await c.match("snapshot"); if (r) snap = await r.json(); } catch {}
 }
+// pCloud never hands out file links to a website ("Invalid link referer"), so
+// the snapshot is read straight through the API (gettextfile) — that needs the
+// e-mail/password sign-in; the paired (oauth) key isn't accepted for it.
+async function readText(path) {
+  if (cfg.tkind !== "auth") {
+    const url = await fileUrl(path);
+    return (await fetch(url, { referrerPolicy: "no-referrer" })).text();
+  }
+  const u = `https://${cfg.host}/gettextfile?` + new URLSearchParams(
+    { auth: cfg.token, path, fromencoding: "utf-8", toencoding: "utf-8" });
+  const txt = await (await fetch(u, { referrerPolicy: "no-referrer" })).text();
+  if (txt.length < 400 && /"result":\s*[1-9]/.test(txt)) {
+    const j = JSON.parse(txt);
+    if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
+    throw new Error(j.error || "pCloud error " + j.result);
+  }
+  return txt;
+}
 async function pull() {
-  const url = await fileUrl(cfg.folder + "/snapshot.json");
-  const txt = await (await fetch(url, { referrerPolicy: "no-referrer" })).text();
+  const txt = await readText(cfg.folder + "/snapshot.json");
   snap = JSON.parse(txt);
   const c = await caches.open("bv-data");
   await c.put("snapshot", new Response(txt, { headers: { "content-type": "application/json" } }));
@@ -279,9 +296,6 @@ function render() {
   }
   if (!cfg.token) {
     main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
-      <p style="max-width:320px"><b>Easiest:</b> at home, on the laptop open BattleVault → Settings → 📱 Phone app →
-        <b>Pair phone</b>, and scan the QR code with this phone.</p>
-      <p class="muted" style="font-size:12px">Or with your pCloud e-mail and password:</p>
       <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
         <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
         <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>
@@ -305,10 +319,13 @@ function render() {
   if (!snap) {
     main.innerHTML = loadError
       ? `<div class="center"><p>Couldn't load from pCloud:</p><p class="muted">${esc(loadError)}</p>
-           <button class="accent" id="retry">Try again</button>
-           <p class="muted" style="font-size:12px;margin-top:18px">Still stuck? On the laptop: BattleVault → Settings → 📱 Pair phone, and scan again.</p></div>`
+           ${cfg.tkind !== "auth" ? `<p style="max-width:330px">pCloud doesn't let web apps fetch files with the pairing sign-in.
+             Sign in once with your pCloud e-mail and password instead — that way works.</p>
+             <button class="accent" id="repw">Sign in with e-mail &amp; password</button>`
+           : `<button class="accent" id="retry">Try again</button>`}</div>`
       : `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
-    if (loadError) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
+    if ($("#retry")) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
+    if ($("#repw")) $("#repw").onclick = () => { cfg.token = null; cfg.tkind = null; SS("cfg", cfg); loadError = ""; render(); };
     return;
   }
   if (view.name === "events") return renderEvents(main);
@@ -396,7 +413,10 @@ function renderEvent(main) {
   $("#title").textContent = ev.short || ev.name;
   const fs = eventClips(ev.id);
   const tabs = [["todo", "To name"], ["unrated", "Unrated"], ["best", "★ 4+"], ["all", "All"]];
-  main.innerHTML = `<div class="tabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
+  // 📝 the event's notes, read-only (written on the laptop, DAN-263)
+  const notes = (ev.notes || "").trim()
+    ? `<details class="section"><summary class="muted">📝 My notes</summary><div style="white-space:pre-wrap;font-size:14px;margin-top:6px">${esc(ev.notes)}</div></details>` : "";
+  main.innerHTML = `${notes}<div class="tabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="list">${fs.map(f => `<div data-c="${f.id}"><div class="grow">
         <div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
         <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}
@@ -514,7 +534,13 @@ async function loadVideo(f) {
       msg.textContent = "";
       if (!f.pv) toast("No preview copy yet — streaming the full render");
       return;
-    } catch (e) { msg.textContent = "Can't stream: " + e.message; }
+    } catch (e) {
+      msg.textContent = "Can't stream: " + e.message;
+      if (/referer/i.test(e.message)) {   // pCloud refuses on principle: retrying won't help
+        msg.textContent = "pCloud won't stream this clip to the app (" + e.message + "). Rating and naming still work.";
+        return;
+      }
+    }
     await new Promise(r => setTimeout(r, 3000 * (t + 1)));
   }
 }
