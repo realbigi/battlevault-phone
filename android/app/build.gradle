@@ -1,0 +1,45 @@
+plugins {
+    id 'com.android.application'
+}
+
+// versionCode comes from the GitHub build number, so every build is newer than the last
+def vc = (project.findProperty('versionCode') ?: '1') as String
+
+android {
+    namespace 'ch.dancebigi.battlevault'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'ch.dancebigi.battlevault'
+        minSdk 24
+        targetSdk 34
+        versionCode vc as int
+        versionName "1.${vc}"
+    }
+
+    // The same key signs every version — Android only installs an update over
+    // the old app if it's signed with the key that signed the first one.
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('KS_FILE') ?: 'no-keystore.p12')
+            storePassword System.getenv('KS_PASS')
+            keyAlias 'battlevault'
+            keyPassword System.getenv('KS_PASS')
+            storeType 'pkcs12'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures { buildConfig true }
+}

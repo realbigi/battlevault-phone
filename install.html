@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Install BattleVault</title>
+<link rel="icon" href="icon.svg">
+<style>
+  :root { --bg:#111214; --text:#eee; --muted:#9a9ca3; --accent:#ff5c35; --card:#1b1c20; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.55 system-ui, -apple-system, Roboto, sans-serif; }
+  main { max-width:460px; margin:0 auto; padding:28px 22px 60px; }
+  h1 { font-size:26px; margin:10px 0 4px; }
+  .muted { color:var(--muted); }
+  a.big { display:block; text-align:center; background:var(--accent); color:#fff; font-weight:700; font-size:19px;
+    padding:16px; border-radius:14px; text-decoration:none; margin:22px 0 8px; }
+  ol { padding-left:22px; } li { margin:8px 0; }
+  .card { background:var(--card); border-radius:14px; padding:14px 18px; margin-top:22px; font-size:14px; }
+  img { width:72px; height:72px; border-radius:16px; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon-192.png" alt="">
+  <h1>BattleVault for Android</h1>
+  <p class="muted">Your events, clips and people on the phone — rate, name and sort on the go. Changes go to the laptop
+    through pCloud.</p>
+
+  <a class="big" id="dl" href="https://github.com/realbigi/battlevault-phone/releases/latest/download/battlevault.apk">⬇ Download the app</a>
+  <p class="muted" id="ver" style="text-align:center;font-size:13px"></p>
+
+  <ol>
+    <li>Tap <b>Download</b>. Open the file when it's done (from the notification or Downloads).</li>
+    <li>Android asks whether this browser may install apps — allow it <b>once</b> for this install.</li>
+    <li>Tap <b>Install</b>, then <b>Open</b>.</li>
+    <li>On the laptop: BattleVault → Settings → 📱 Phone app → <b>Pair phone</b>, scan the QR with the camera,
+      sign in on pCloud's page, then tap <b>📲 Open in the BattleVault app</b>.</li>
+  </ol>
+
+  <div class="card">
+    <b>Updates</b><br>
+    New screens and features arrive by themselves — the app loads them each time it opens.
+    Only when the app itself changes (rarely) it says <i>“New BattleVault app”</i> — tap <b>Update</b> and install
+    over the old one. Your sign-in and edits stay.
+  </div>
+</main>
+<script>
+  fetch("https://api.github.com/repos/realbigi/battlevault-phone/releases/latest")
+    .then(r => r.ok ? r.json() : null)
+    .then(j => { if (j && j.tag_name) document.getElementById("ver").textContent =
+      "Version 1." + j.tag_name.replace(/\D/g, "") + " · " + new Date(j.published_at).toLocaleDateString(); })
+    .catch(() => {});
+</script>
+</body>
+</html>

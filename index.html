@@ -23,6 +23,8 @@
   button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
            padding:9px 13px; cursor:pointer; }
   button.accent { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  a.btnlink { display:inline-block; padding:14px 22px; border-radius:12px; text-decoration:none; font-size:17px;
+    background:var(--accent); color:#fff; font-weight:600; margin:8px 0; }
   button.on { background:var(--teal); border-color:var(--teal); color:#071a18; font-weight:600; }
   button:disabled { opacity:.45; }
   input { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
@@ -98,6 +100,23 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let cfg = LS("cfg") || {};            // { cid, folder, token, host }
+
+// ── Inside the Android app: pCloud requests go through the app ──
+// pCloud refuses file links to websites ("Invalid link referer"); the app sends
+// the request itself, like BattleVault on the laptop does.
+const NATIVE = window.BVNative || null;
+const ANDROID = /Android/i.test(navigator.userAgent);
+const INSTALL_URL = "https://realbigi.github.io/battlevault-phone/install.html";
+const _nwait = {}; let _nid = 0;
+window.__bvHttp = (id, status, body) => { const w = _nwait[id]; delete _nwait[id]; w && w({ status, body }); };
+function nativeCall(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    const id = String(++_nid);
+    _nwait[id] = r => r.status ? resolve(r.body) : reject(new Error(r.body || "no connection"));
+    NATIVE[fn](id, ...args);
+  });
+}
+let handoff = null;                  // a fresh pairing key that arrived in the browser, for the app
 let snap = null;                     // laptop snapshot
 let queue = LS("queue") || [];       // edits not yet uploaded
 let sent = LS("sent") || [];         // uploaded edits the snapshot may not include yet
@@ -132,6 +151,7 @@ function toast(t) {
   if (h.get("access_token")) {
     cfg.token = h.get("access_token"); cfg.tkind = "oauth";
     cfg.host = h.get("hostname") || (h.get("locationid") === "2" ? "eapi.pcloud.com" : "api.pcloud.com");
+    if (!NATIVE) handoff = { cid: cfg.cid || "", folder: cfg.folder || "", access_token: cfg.token, hostname: cfg.host };
   }
   SS("cfg", cfg);
   if (q.toString() || location.hash) history.replaceState(null, "", location.pathname);
@@ -173,11 +193,18 @@ async function pcloudLogin(email, password, code, pending) {
 }
 
 // ── pCloud API ──
-async function api(method, params = {}, body) {
+async function api(method, params = {}, upload) {
   const key = cfg.tkind === "auth" ? "auth" : "access_token";
   const u = `https://${cfg.host}/${method}?` + new URLSearchParams({ [key]: cfg.token, ...params });
-  const r = await fetch(u, body ? { method: "POST", body, referrerPolicy: "no-referrer" } : { referrerPolicy: "no-referrer" });
-  const j = await r.json();
+  let j;
+  if (NATIVE) {
+    j = JSON.parse(upload ? await nativeCall("upload", u, upload.filename, upload.text) : await nativeCall("get", u));
+  } else {
+    let body;
+    if (upload) { body = new FormData(); body.append("file", new Blob([upload.text], { type: "application/json" }), upload.filename); }
+    const r = await fetch(u, body ? { method: "POST", body, referrerPolicy: "no-referrer" } : { referrerPolicy: "no-referrer" });
+    j = await r.json();
+  }
   if (j.result !== 0) {
     if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
     throw new Error(j.error || "pCloud error " + j.result);
@@ -199,6 +226,7 @@ async function loadCached() {
 async function readText(path) {
   if (cfg.tkind !== "auth") {
     const url = await fileUrl(path);
+    if (NATIVE) return nativeCall("get", url);
     return (await fetch(url, { referrerPolicy: "no-referrer" })).text();
   }
   const u = `https://${cfg.host}/gettextfile?` + new URLSearchParams(
@@ -225,9 +253,7 @@ async function push() {
   if (!queue.length) return 0;
   const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: queue };
   const name = new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 6) + ".json";
-  const fd = new FormData();
-  fd.append("file", new Blob([JSON.stringify(batch)], { type: "application/json" }), name);
-  await api("uploadfile", { path: cfg.folder + "/edits", filename: name, nopartial: 1 }, fd);
+  await api("uploadfile", { path: cfg.folder + "/edits", filename: name, nopartial: 1 }, { filename: name, text: JSON.stringify(batch) });
   const n = queue.length;
   sent = sent.concat(queue.map(o => ({ ...o, batch: name })));
   queue = []; SS("queue", queue); SS("sent", sent);
@@ -288,7 +314,24 @@ function render() {
   bar.hidden = true; $("#back").hidden = view.name === "events";
   document.body.classList.toggle("focus", view.name === "clip" && !!snap && !!cfg.token);
   if (view.name !== "clip") $("#stage")?.remove();
-  if (!cfg.cid || !cfg.folder) {
+  if (!NATIVE) {                      // a browser: pCloud blocks websites, the app does the work
+    $("#title").textContent = "BattleVault";
+    const q = handoff && new URLSearchParams(handoff).toString();
+    const intent = q && `intent://pair?${q}#Intent;scheme=battlevault;package=ch.dancebigi.battlevault;` +
+      `S.browser_fallback_url=${encodeURIComponent(INSTALL_URL)};end`;
+    main.innerHTML = handoff
+      ? `<div class="center"><p style="font-size:20px">✓ Signed in to pCloud</p>
+           <p>Now hand the sign-in to the app:</p>
+           <a class="accent btnlink" href="${esc(ANDROID ? intent : INSTALL_URL)}">📲 Open in the BattleVault app</a>
+           <p class="muted" style="font-size:12px;margin-top:18px">No app yet? <a href="${INSTALL_URL}">Install it first</a>,
+             then press “Pair phone” on the laptop and scan again.</p></div>`
+      : `<div class="center"><p>BattleVault on the phone is an Android app now.</p>
+           <p class="muted" style="max-width:330px">pCloud doesn't let websites open your clips — the app can, the same way
+             BattleVault on the laptop does.</p>
+           <a class="accent btnlink" href="${INSTALL_URL}">📲 Get the app</a></div>`;
+    return;
+  }
+  if (!cfg.folder) {
     $("#title").textContent = "BattleVault";
     main.innerHTML = `<div class="center"><p>Open this app from the QR code in BattleVault → Settings → 📱 Phone app.</p>
       <p class="muted">That link tells the app which pCloud folder to sync with.</p></div>`;
@@ -296,6 +339,12 @@ function render() {
   }
   if (!cfg.token) {
     main.innerHTML = `<div class="center"><p>Sign in to pCloud once so the app can read your clips.</p>
+      <ol style="text-align:left;max-width:330px;line-height:1.6;padding-left:20px">
+        <li>On the laptop: BattleVault → Settings → 📱 Phone app → <b>Pair phone</b></li>
+        <li>Scan the QR code with this phone's camera</li>
+        <li>Sign in on pCloud's page (Google works)</li>
+        <li>Tap <b>📲 Open in the BattleVault app</b></li></ol>
+      <p class="muted" style="font-size:12px;margin-top:14px">Only if your pCloud account has its own password:</p>
       <form id="pl" style="display:flex;flex-direction:column;gap:10px;width:100%;max-width:320px">
         <input id="pl-mail" type="email" autocomplete="username" placeholder="pCloud e-mail" required>
         <input id="pl-pw" type="password" autocomplete="current-password" placeholder="pCloud password" required>
@@ -319,13 +368,12 @@ function render() {
   if (!snap) {
     main.innerHTML = loadError
       ? `<div class="center"><p>Couldn't load from pCloud:</p><p class="muted">${esc(loadError)}</p>
-           ${cfg.tkind !== "auth" ? `<p style="max-width:330px">pCloud doesn't let web apps fetch files with the pairing sign-in.
-             Sign in once with your pCloud e-mail and password instead — that way works.</p>
-             <button class="accent" id="repw">Sign in with e-mail &amp; password</button>`
-           : `<button class="accent" id="retry">Try again</button>`}</div>`
+           <button class="accent" id="retry">Try again</button>
+           <p class="muted" style="font-size:12px;margin-top:18px">Still stuck? Sign in again:
+             <a href="#" id="repw">forget this sign-in</a>, then pair with the laptop.</p></div>`
       : `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
     if ($("#retry")) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
-    if ($("#repw")) $("#repw").onclick = () => { cfg.token = null; cfg.tkind = null; SS("cfg", cfg); loadError = ""; render(); };
+    if ($("#repw")) $("#repw").onclick = e => { e.preventDefault(); cfg.token = null; cfg.tkind = null; SS("cfg", cfg); loadError = ""; render(); };
     return;
   }
   if (view.name === "events") return renderEvents(main);
@@ -553,13 +601,13 @@ function newPerson(name) {
 
 $("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e } : { name: "events" });   // person → events
 $("#sync").onclick = () => sync(false);
-addEventListener("online", () => sync(true));
+addEventListener("online", () => NATIVE && sync(true));
 
 (async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
   await loadCached();
   render();
-  if (cfg.token && navigator.onLine) sync(true);
+  if (NATIVE && cfg.token && navigator.onLine) sync(true);
 })();
 </script>
 </body>

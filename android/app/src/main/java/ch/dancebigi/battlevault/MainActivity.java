@@ -1,0 +1,238 @@
+package ch.dancebigi.battlevault;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * BattleVault on the phone.
+ *
+ * The screens are the phone web app on GitHub Pages, loaded fresh each time the
+ * app opens — so new features arrive without installing anything. This shell
+ * only adds what a website isn't allowed to do: talk to pCloud's API like the
+ * laptop does. pCloud refuses file links to websites ("Invalid link referer"),
+ * so the page hands its pCloud requests to Bridge, which sends them from the
+ * app itself (no website attached).
+ */
+public class MainActivity extends Activity {
+    static final String HOST = "realbigi.github.io";
+    static final String BASE = "https://" + HOST + "/battlevault-phone/";
+    static final String RELEASES = "https://api.github.com/repos/realbigi/battlevault-phone/releases/latest";
+    static final String APK = "https://github.com/realbigi/battlevault-phone/releases/latest/download/battlevault.apk";
+
+    private WebView web;
+    private View fullView;
+    private WebChromeClient.CustomViewCallback fullCb;
+    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(Color.parseColor("#111214"));
+        getWindow().setNavigationBarColor(Color.parseColor("#111214"));
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#111214"));
+        setContentView(web);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setUserAgentString(s.getUserAgentString() + " BattleVaultApp/" + BuildConfig.VERSION_CODE);
+
+        web.addJavascriptInterface(new Bridge(), "BVNative");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (HOST.equals(u.getHost())) return false;          // our own pages stay in the app
+                openOutside(u);                                      // anything else: the phone's browser
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback cb) {   // video full screen
+                fullView = view;
+                fullCb = cb;
+                ((ViewGroup) getWindow().getDecorView()).addView(view,
+                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+
+            @Override
+            public void onHideCustomView() {
+                leaveFullScreen();
+            }
+        });
+
+        if (saved != null) web.restoreState(saved);
+        else web.loadUrl(urlFor(getIntent()));
+        checkForUpdate();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.getData() != null) web.loadUrl(urlFor(intent));
+    }
+
+    /** battlevault://pair?cid=…&folder=…&access_token=…&hostname=… → the page's own setup link. */
+    private String urlFor(Intent intent) {
+        Uri d = intent == null ? null : intent.getData();
+        if (d == null || !"battlevault".equals(d.getScheme())) return BASE;
+        StringBuilder q = new StringBuilder(), h = new StringBuilder();
+        for (String k : new String[]{"cid", "folder"}) add(q, k, d.getQueryParameter(k));
+        for (String k : new String[]{"access_token", "hostname"}) add(h, k, d.getQueryParameter(k));
+        return BASE + (q.length() > 0 ? "?" + q : "") + (h.length() > 0 ? "#" + h : "");
+    }
+
+    private static void add(StringBuilder sb, String k, String v) {
+        if (v == null || v.isEmpty()) return;
+        try {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(k).append('=').append(URLEncoder.encode(v, "UTF-8"));
+        } catch (Exception ignored) { }
+    }
+
+    private void openOutside(Uri u) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, u));
+        } catch (Exception ignored) { }
+    }
+
+    private void leaveFullScreen() {
+        if (fullView == null) return;
+        ((ViewGroup) getWindow().getDecorView()).removeView(fullView);
+        fullView = null;
+        if (fullCb != null) fullCb.onCustomViewHidden();
+        fullCb = null;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullView != null) { leaveFullScreen(); return; }
+        // the page's own ← button first; on the home screen, back closes the app
+        web.evaluateJavascript(
+                "(function(){var b=document.getElementById('back');if(b&&!b.hidden){b.click();return 1}return 0})()",
+                v -> { if (!"1".equals(v)) finish(); });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        web.saveState(out);
+    }
+
+    // ── pCloud requests for the page ─────────────────────────────────────────
+    class Bridge {
+        @JavascriptInterface
+        public int version() { return BuildConfig.VERSION_CODE; }
+
+        @JavascriptInterface
+        public void get(String id, String url) { send(id, url, null, null); }
+
+        @JavascriptInterface
+        public void upload(String id, String url, String filename, String text) { send(id, url, filename, text); }
+    }
+
+    /** Only pCloud, only https — the page can't use the app to reach anything else. */
+    private static boolean allowed(String url) {
+        try {
+            URL u = new URL(url);
+            String h = u.getHost().toLowerCase();
+            return "https".equals(u.getProtocol()) && (h.equals("pcloud.com") || h.endsWith(".pcloud.com"));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void send(String id, String url, String filename, String text) {
+        pool.submit(() -> {
+            int status = 0;
+            String body;
+            try {
+                if (!allowed(url)) throw new Exception("not a pCloud address");
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(120000);
+                if (filename != null) {
+                    String b = "----bv" + System.nanoTime();
+                    c.setDoOutput(true);
+                    c.setRequestMethod("POST");
+                    c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + b);
+                    try (OutputStream o = c.getOutputStream()) {
+                        o.write(("--" + b + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+                                + filename.replace("\"", "") + "\"\r\nContent-Type: application/json\r\n\r\n")
+                                .getBytes(StandardCharsets.UTF_8));
+                        o.write(text.getBytes(StandardCharsets.UTF_8));
+                        o.write(("\r\n--" + b + "--\r\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                status = c.getResponseCode();
+                InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                body = in == null ? "" : read(in);
+            } catch (Exception e) {
+                body = String.valueOf(e.getMessage());
+            }
+            final String js = "window.__bvHttp&&window.__bvHttp(" + JSONObject.quote(id) + "," + status + ","
+                    + JSONObject.quote(body) + ")";
+            runOnUiThread(() -> web.evaluateJavascript(js, null));
+        });
+    }
+
+    private static String read(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        in.close();
+        return out.toString("UTF-8");
+    }
+
+    // ── a newer app on GitHub? (rare: the screens update by themselves) ──────
+    private void checkForUpdate() {
+        pool.submit(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(RELEASES).openConnection();
+                c.setRequestProperty("User-Agent", "BattleVaultApp");
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                if (c.getResponseCode() != 200) return;
+                String tag = new JSONObject(read(c.getInputStream())).optString("tag_name", "");
+                int latest = Integer.parseInt(tag.replaceAll("[^0-9]", ""));
+                if (latest <= BuildConfig.VERSION_CODE) return;
+                runOnUiThread(() -> new AlertDialog.Builder(this)
+                        .setTitle("New BattleVault app")
+                        .setMessage("A newer version of the app is ready. Download and install it? Your sign-in and edits stay.")
+                        .setPositiveButton("Update", (d, w) -> openOutside(Uri.parse(APK)))
+                        .setNegativeButton("Later", null)
+                        .show());
+            } catch (Exception ignored) { }
+        });
+    }
+}
