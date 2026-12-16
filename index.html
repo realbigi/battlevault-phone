@@ -232,15 +232,36 @@ async function push() {
   return n;
 }
 let loadError = "";
+// ⟳ by hand: ask the laptop for the newest copy and wait for it (~20 s while BattleVault is open)
+async function askFresh() {
+  const name = new Date().toISOString().replace(/[:.]/g, "-") + "-refresh.json";
+  await api("uploadfile", { path: cfg.folder + "/edits", filename: name, nopartial: 1 },
+    { filename: name, text: JSON.stringify({ device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: [], refresh: true }) });
+}
+const snapTime = () => snap?.at ? new Date(snap.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "?";
 async function sync(quiet) {
   if (!cfg.token) return render();
   $("#sync").disabled = true;
   const before = snap?.at;
   try {
     const n = await push();
-    await pull();
-    loadError = "";
-    if (!quiet) toast(n ? `⬆ ${n} edit${n > 1 ? "s" : ""} sent — the laptop applies them when it's on` : "✓ Up to date");
+    if (!quiet) {
+      await askFresh();
+      toast("⏳ Asking the laptop for the newest copy…");
+      $("#sync").textContent = "⏳";
+      let fresh = false;
+      for (let i = 0; i < 18 && !fresh; i++) {         // up to ~90 s
+        await new Promise(r => setTimeout(r, 5000));
+        await pull();
+        fresh = snap?.at !== before;
+      }
+      loadError = "";
+      toast(fresh ? `✓ Newest copy (laptop ${snapTime()})${n ? ` · ${n} edit${n > 1 ? "s" : ""} sent` : ""}`
+                  : `Laptop didn't answer — is BattleVault open on it? Showing the copy from ${snapTime()}`);
+    } else {
+      await pull();
+      loadError = "";
+    }
   } catch (e) {
     loadError = navigator.onLine ? `${e.message} (folder ${cfg.folder})` : "";
     if (!quiet) toast(navigator.onLine ? "Sync: " + e.message : "Offline — edits stay on the phone");
@@ -278,7 +299,10 @@ const personName = id => people().find(p => p.id === realId(id) || p.id === id)?
 
 // ── views ──
 function go(v) { view = v; render(); window.scrollTo(0, 0); }
-function updateSyncBtn() { $("#sync").textContent = queue.length ? `⟳ ${queue.length}` : "⟳"; }
+function updateSyncBtn() {
+  $("#sync").textContent = queue.length ? `⟳ ${queue.length}` : "⟳";
+  $("#sync").title = `Data from ${snapTime()} — tap: get the newest copy from the laptop`;
+}
 
 function render() {
   updateSyncBtn();
@@ -345,7 +369,8 @@ function renderEvents(main) {
     return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
       <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
-  main.innerHTML = `<button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
+  main.innerHTML = `<div class="muted" style="margin-bottom:8px;font-size:12px">Data from the laptop: ${esc(snapTime())} · tap ⟳ for the newest</div>
+    <button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="list">${active.map(row).join("")}</div>
