@@ -250,14 +250,14 @@ async function sync(quiet) {
       toast("⏳ Asking the laptop for the newest copy…");
       $("#sync").textContent = "⏳";
       let fresh = false;
-      for (let i = 0; i < 18 && !fresh; i++) {         // up to ~90 s
+      for (let i = 0; i < 9 && !fresh; i++) {          // up to ~45 s (the laptop checks every 15 s)
         await new Promise(r => setTimeout(r, 5000));
         await pull();
         fresh = snap?.at !== before;
       }
       loadError = "";
       toast(fresh ? `✓ Newest copy (laptop ${snapTime()})${n ? ` · ${n} edit${n > 1 ? "s" : ""} sent` : ""}`
-                  : `Laptop didn't answer — is BattleVault open on it? Showing the copy from ${snapTime()}`);
+                  : `Laptop is off or BattleVault closed — this is the newest copy on pCloud (${snapTime()}). Edits wait there for the laptop.`);
     } else {
       await pull();
       loadError = "";
