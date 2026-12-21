@@ -54,6 +54,11 @@
   .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#2b2f36; padding:10px 16px;
            border-radius:10px; font-size:14px; z-index:20; max-width:90vw; }
   .center { text-align:center; padding:40px 10px; }
+  .here { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
+  .here.on { border-color:var(--teal); }
+  .here.warn { border-color:var(--amber); }
+  .here .big { width:100%; font-size:17px; padding:13px; }
+  .here .row button { flex:1; }
 
   /* ── focus view: the clip fills the phone, controls float over it ── */
   body.focus header { display:none; }
@@ -189,9 +194,12 @@ async function fileUrl(path) {
 }
 
 // ── snapshot (cached for offline) ──
+// never wait more than 3 s for the phone's own cache — a stuck cache once left the app blank
 async function loadCached() {
-  try { const c = await caches.open("bv-data"); const r = await c.match("snapshot"); if (r) snap = await r.json(); } catch {}
+  const read = (async () => { try { const c = await caches.open("bv-data"); const r = await c.match("snapshot"); if (r) snap = await r.json(); } catch {} })();
+  await Promise.race([read, new Promise(r => setTimeout(r, 3000))]);
 }
+let loadStart = Date.now();
 // pCloud never hands out file links to a website ("Invalid link referer"), so
 // the snapshot is read straight through the API (gettextfile) — that needs the
 // e-mail/password sign-in; the paired (oauth) key isn't accepted for it.
@@ -345,12 +353,25 @@ function render() {
            <button class="accent" id="retry">Try again</button>
            <p class="muted" style="font-size:12px;margin-top:18px">Still stuck? Sign in again:
              <a href="#" id="repw">forget this sign-in</a>, then “Set up phone” on the laptop again.</p></div>`
-      : `<div class="center muted">${navigator.onLine ? "Loading from pCloud…" : "Offline — connect once to load your events."}</div>`;
-    if ($("#retry")) $("#retry").onclick = () => { loadError = ""; render(); sync(false); };
+      : navigator.onLine
+        ? `<div class="center muted">Loading from pCloud… <span id="lsec"></span>
+             <div id="lslow" hidden style="margin-top:14px">Slow connection — the laptop's copy is a few MB.
+               <br><button class="accent" id="retry" style="margin-top:10px">Try again</button></div></div>`
+        : `<div class="center muted">Offline — connect once to load your events.</div>`;
+    // a timer instead of a silent hang; after 20 s you can start over
+    clearInterval(render.lt);
+    if ($("#lsec")) render.lt = setInterval(() => {
+      if (!$("#lsec")) return clearInterval(render.lt);
+      const s = Math.round((Date.now() - loadStart) / 1000);
+      $("#lsec").textContent = s >= 3 ? `(${s} s)` : "";
+      if (s >= 20) $("#lslow").hidden = false;
+    }, 1000);
+    if ($("#retry")) $("#retry").onclick = () => { loadError = ""; loadStart = Date.now(); render(); sync(false); };
     if ($("#repw")) $("#repw").onclick = e => { e.preventDefault(); cfg.token = null; cfg.tkind = null; SS("cfg", cfg); loadError = ""; render(); };
     return;
   }
   if (view.name === "events") return renderEvents(main);
+  if (view.name === "here") return renderHerePick(main);
   if (view.name === "person") return renderNewPerson(main);
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
@@ -370,6 +391,7 @@ function renderEvents(main) {
       <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
   main.innerHTML = `<div class="muted" style="margin-bottom:8px;font-size:12px">Data from the laptop: ${esc(snapTime())} · tap ⟳ for the newest</div>
+    ${hereCard()}
     <button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
@@ -377,6 +399,95 @@ function renderEvents(main) {
     ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}`;
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
+  wireHereCard();
+}
+
+// ── 📍 I'm here / I'm leaving (DAN-312) ──
+// Tapping writes the event's arrived → left time on the laptop, so clips filmed
+// in between land in that event by themselves (📥 intake). Several in/outs a day are fine.
+const pad2 = n => String(n).padStart(2, "0");
+const dayOf = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const hmOf = d => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const evName = id => snap.events.find(e => e.id === realId(id))?.name
+  || sent.concat(queue).find(o => o.op === "here" && o.new_event?.temp_id === id)?.new_event.name || "the event";
+// Where am I? Taps not yet in the laptop's copy win; otherwise the laptop's open block.
+function hereNow() {
+  const mine = sent.concat(queue).filter(o => o.op === "here" || o.op === "leave");
+  const last = mine[mine.length - 1];
+  if (last) return last.op === "here"
+    ? { event_id: last.event_id || last.new_event.temp_id, name: evName(last.event_id || last.new_event.temp_id),
+        day: last.day, from: last.time, last_shot: null }
+    : null;
+  return snap?.here || null;
+}
+const dayLabel = day => new Date(day + "T12:00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+// still "here" the next morning (or after 14 h) → probably forgot "I'm leaving"
+function hereStale(h) {
+  if (LS("herestill") === `${h.event_id}|${h.day}|${h.from}`) return false;   // "I'm still here" tapped
+  const start = new Date(`${h.day}T${h.from}:00`), now = new Date();
+  return (dayOf(now) > h.day && now.getHours() >= 6) || now - start > 14 * 3600e3;
+}
+function hereCard() {
+  const h = hereNow();
+  if (!h) return `<div class="here"><button class="accent big" id="hin">📍 I'm here</button>
+      <div class="muted" style="font-size:12px;margin-top:6px">Tap when you arrive — clips filmed until “I'm leaving” go into the event by themselves.</div></div>`;
+  const since = `${h.day === dayOf(new Date()) ? "" : dayLabel(h.day) + " "}${h.from}`;
+  if (!hereStale(h)) return `<div class="here on"><div style="margin-bottom:8px">📍 At <b>${esc(h.name)}</b> since ${esc(since)}</div>
+      <button class="accent big" id="hout">👋 I'm leaving</button></div>`;
+  const ls = h.last_shot && h.last_shot.slice(11, 16);
+  return `<div class="here warn"><div style="margin-bottom:8px">⏰ Still at <b>${esc(h.name)}</b> since ${esc(since)}?
+        You didn't tap “I'm leaving”. When did you leave?</div>
+      ${ls ? `<button class="accent big" id="hls" style="margin-bottom:8px">👋 Left at ${esc(ls)}${h.last_shot.slice(0, 10) !== h.day ? " (" + esc(dayLabel(h.last_shot.slice(0, 10))) + ")" : ""}
+        <span style="font-weight:400;font-size:13px"> — your last photo</span></button>` : ""}
+      <div class="row"><input type="time" id="hat" value="${esc(ls || "")}" style="flex:1">
+        <button id="hset">Left then</button></div>
+      <div class="row" style="margin-top:8px"><button id="hnow">Left just now</button><button id="hstill">I'm still here</button></div></div>`;
+}
+function leave(h, hm) {
+  edit({ op: "leave", event_id: h.event_id, day: dayOf(new Date()), time: hm });
+  toast(`👋 Left ${h.name} at ${hm}`);
+  render();
+}
+function wireHereCard() {
+  const h = hereNow();
+  if ($("#hin")) $("#hin").onclick = () => go({ name: "here" });
+  if ($("#hout")) $("#hout").onclick = () => leave(h, hmOf(new Date()));
+  if ($("#hls")) $("#hls").onclick = () => leave(h, h.last_shot.slice(11, 16));
+  if ($("#hnow")) $("#hnow").onclick = () => leave(h, hmOf(new Date()));
+  if ($("#hset")) $("#hset").onclick = () => { const v = $("#hat").value; if (v) leave(h, v); else $("#hat").focus(); };
+  if ($("#hstill")) $("#hstill").onclick = () => { SS("herestill", `${h.event_id}|${h.day}|${h.from}`); render(); };
+}
+function arrive(target) {
+  const now = new Date();
+  edit({ op: "here", ...target, day: dayOf(now), time: hmOf(now) });
+  toast(`📍 Here at ${target.new_event ? target.new_event.name : evName(target.event_id)} since ${hmOf(now)}`);
+  go({ name: "events" });
+}
+// pick the event: today's first, then the next days, then the last few (a week-long event)
+function renderHerePick(main) {
+  $("#title").textContent = "📍 Where are you?";
+  const today = dayOf(new Date());
+  const add = (d, n) => { const x = new Date(d + "T12:00:00"); x.setDate(x.getDate() + n); return dayOf(x); };
+  const evs = snap.events.filter(e => !e.backlog && e.date);
+  const lastDay = e => (e.blocks || []).reduce((m, b) => b.day > m ? b.day : m, e.date);
+  const todays = evs.filter(e => e.date <= today && lastDay(e) >= today || e.date === today);
+  const soon = evs.filter(e => e.date > today && e.date <= add(today, 14) && !todays.includes(e)).sort((a, b) => a.date.localeCompare(b.date));
+  const recent = evs.filter(e => e.date < today && e.date >= add(today, -7) && !todays.includes(e));
+  const row = e => `<div data-hev="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
+      <div class="muted">${esc(dayLabel(e.date))}</div></div></div>`;
+  const sec = (l, list) => list.length ? `<div class="section"><div class="lbl">${l}</div><div class="list">${list.map(row).join("")}</div></div>` : "";
+  main.innerHTML = `${sec("Today", todays)}${sec("Coming up", soon)}${sec("Last days", recent)}
+    <div class="section"><div class="lbl">Not in the list</div>
+      <div class="row"><input id="hnew" placeholder="Name of the new event" autocomplete="off" enterkeyhint="done">
+        <button class="accent" id="hgo" disabled style="white-space:nowrap">＋ Here</button></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">Made on the laptop with today's date at the next sync.</div></div>`;
+  main.querySelectorAll("[data-hev]").forEach(d => d.onclick = () => arrive({ event_id: d.dataset.hev }));
+  const n = $("#hnew"), g = $("#hgo");
+  n.oninput = () => g.disabled = !n.value.trim();
+  const make = () => { if (!n.value.trim()) return;
+    arrive({ new_event: { temp_id: "newev_" + Math.random().toString(36).slice(2, 10), name: n.value.trim() } }); };
+  g.onclick = make;
+  n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); make(); } };
 }
 
 // Add someone you met (name + Instagram) without a clip — lands in Contacts on
@@ -580,6 +691,7 @@ addEventListener("online", () => NATIVE && sync(true));
 
 (async () => {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  render();                       // draw at once ("Loading…"), then the cached copy
   await loadCached();
   render();
   if (NATIVE && cfg.token && navigator.onLine) sync(true);
