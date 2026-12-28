@@ -284,33 +284,69 @@ async function sync(quiet) {
   }
   $("#sync").disabled = false;
   // never redraw under the user's fingers (search box, picked names) unless the data changed
-  if (!["clip", "person", "shot"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
+  if (!["clip", "person", "shot", "people", "who"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
 function edit(op) {
   op.ts = new Date().toISOString();
   // newest edit of the same kind on the same clip replaces the older one
-  queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id));
+  queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id)
+    && !(op.op === "rename" && o.op === "rename" && o.person === op.person));
   queue.push(op); SS("queue", queue);
   updateSyncBtn();
   if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 4000); }
 }
 function people() {
-  const extra = sent.concat(queue).filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id, name: o.name, ig: o.ig || "", pending: true }));
-  return (snap?.people || []).concat(extra);
+  const mine = sent.concat(queue);
+  const extra = mine.filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id, name: o.name, ig: o.ig || "", pending: true }));
+  // ✎ renames / merges not in the laptop's copy yet (DAN-307)
+  // keyed by who was renamed (a phone-made person by the laptop's id once it has one) —
+  // never through a merge, or the merged-into person would take the old name
+  const ren = {}, gone = new Set();
+  for (const o of mine) {
+    const k = snap?.idmap?.[o.person] || o.person;
+    if (o.op === "rename") ren[k] = o;
+    if (o.op === "merge") { gone.add(o.person); delete ren[k]; }
+  }
+  return (snap?.people || []).concat(extra).filter(p => !gone.has(p.id) && realId(p.id) === p.id).map(p => {
+    const r = ren[p.id];
+    return r ? { ...p, name: r.name, ig: p.ig || r.ig || "", ph: 0 } : p;
+  });
 }
+const isUnknown = p => !!p.ph || /^unknown\b/i.test(p.name);
 function clip(id) {
   const f = { ...snap.files.find(x => x.id === id) };
   for (const o of sent.concat(queue)) {
     if (o.file_id !== id) continue;
     if (o.op === "rate") f.rating = o.rating;
-    if (o.op === "assign") { f.people = o.people.map(realId); f.legacy = false; if (o.round) f.round = o.round; }
+    if (o.op === "assign") { f.people = o.people; f.legacy = false; if (o.round) f.round = o.round; }
     if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; }
   }
+  f.people = [...new Set((f.people || []).map(realId))];     // merged people show once
   return f;
 }
-const realId = id => snap?.idmap?.[id] || id;
+// temp id → real id, and a merged-away person → who they were merged into
+// (the laptop's idmap, then merges still on their way)
+let _pm = { key: null, map: {} };
+function pendingMerges() {
+  const all = sent.concat(queue), key = `${snap?.at}|${all.length}|${all[all.length - 1]?.ts}`;
+  if (_pm.key !== key) {
+    const map = {};
+    for (const o of all) if (o.op === "merge") map[o.person] = o.into;
+    _pm = { key, map };
+  }
+  return _pm.map;
+}
+function realId(id) {
+  const pend = pendingMerges();
+  for (let k = 0; k < 6; k++) {
+    const nx = pend[id] || snap?.idmap?.[id];
+    if (!nx || nx === id) break;
+    id = nx;
+  }
+  return id;
+}
 const personName = id => people().find(p => p.id === realId(id) || p.id === id)?.name || "?";
 
 // ── views ──
@@ -382,6 +418,8 @@ function render() {
   if (view.name === "here") return renderHerePick(main);
   if (view.name === "person") return renderNewPerson(main);
   if (view.name === "shot") return renderShot(main, bar);
+  if (view.name === "people") return renderPeople(main);
+  if (view.name === "who") return renderWho(main);
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
 }
@@ -403,6 +441,8 @@ function renderEvents(main) {
     ${hereCard()}
     ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
     <button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
+    <div class="row" style="margin-bottom:12px"><button id="np" style="flex:1">＋ New person</button>
+      <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="list">${active.map(row).join("")}</div>
@@ -410,6 +450,7 @@ function renderEvents(main) {
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
+  $("#ppl").onclick = () => go({ name: "people" });
   wireHereCard();
 }
 
@@ -651,6 +692,91 @@ function renderShot(main, bar) {
   const nx = list[i + 1]; if (nx) shotPic(nx).catch(() => {});      // the next one is ready when you get there
 }
 
+// ── 👥 People: turn an Unknown into who they really are (DAN-307) ──
+// Rename (+ Instagram) or merge into someone you already have — on the laptop
+// every clip follows (names in file names too). No extra confirm.
+const normName = v => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function clipCounts() {
+  const n = {};
+  for (const f of snap.files) for (const id of new Set((f.people || []).map(realId))) n[id] = (n[id] || 0) + 1;
+  return n;
+}
+let peopleTab = LS("ptab") || "unknown";
+function renderPeople(main) {
+  $("#title").textContent = "👥 People";
+  const all = people(), cnt = clipCounts();
+  const unk = all.filter(isUnknown).length;
+  main.innerHTML = `<div class="tabs">${[["unknown", `Unknown (${unk})`], ["all", `All (${all.length})`]]
+      .map(([k, l]) => `<button data-pt="${k}" class="${peopleTab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <input id="pq" placeholder="Search" autocomplete="off" value="${esc(view.q || "")}" style="margin-bottom:10px">
+    <div class="list" id="plist"></div>`;
+  const draw = () => {
+    const t = normName(view.q || "");
+    const list = all.filter(p => (peopleTab === "all" || isUnknown(p)) && (!t || normName(p.name).includes(t) || normName(p.ig).includes(t)))
+      .sort((a, b) => (cnt[b.id] || 0) - (cnt[a.id] || 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+      .slice(0, 150);
+    $("#plist").innerHTML = list.map(p => `<div data-pp="${esc(p.id)}"><div class="grow"><div class="t">${esc(p.name)}</div>
+        <div class="muted">${p.ig ? "@" + esc(p.ig) + " · " : ""}${cnt[p.id] || 0} clip${cnt[p.id] === 1 ? "" : "s"}${p.pending ? " · ⏳ new" : ""}</div></div>
+        <span class="pill">✎</span></div>`).join("") || `<div class="muted">${peopleTab === "unknown" && !t ? "No unknowns left 🎉" : "Nobody found"}</div>`;
+    $("#plist").querySelectorAll("[data-pp]").forEach(d => d.onclick = () => go({ name: "who", pid: d.dataset.pp, back: { ...view } }));
+  };
+  main.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { peopleTab = b.dataset.pt; SS("ptab", peopleTab); render(); });
+  $("#pq").oninput = e => { view.q = e.target.value; draw(); };
+  draw();
+}
+function renderWho(main) {
+  const pid = realId(view.pid);
+  const me = people().find(p => p.id === pid);
+  if (!me) { toast("Already merged"); return go(view.back || { name: "people" }); }   // merged meanwhile — never a blank page
+  view.pid = pid;
+  const cnt = clipCounts()[pid] || 0, unknown = isUnknown(me);
+  $("#title").textContent = unknown ? "Who is this?" : "✎ " + me.name;
+  main.innerHTML = `<div class="muted" style="margin-bottom:8px">${esc(me.name)}${me.ig ? " · @" + esc(me.ig) : ""} · ${cnt} clip${cnt === 1 ? "" : "s"}</div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <input id="wn" placeholder="${unknown ? "Their name" : "New name"}" value="${unknown ? "" : esc(me.name)}" autocomplete="off" enterkeyhint="done">
+      <div id="wsame"></div>
+      <input id="wi" placeholder="Instagram (optional)" value="${esc(me.ig)}" autocomplete="off" autocapitalize="none" enterkeyhint="done" ${me.ig ? "disabled" : ""}>
+      <button class="accent" id="wgo" disabled>✓ Save name</button>
+      <div class="muted" style="font-size:12px">All ${cnt} clip${cnt === 1 ? "" : "s"} follow on the laptop at the next sync — file names too.
+        Already in BattleVault? Tap them under the name: merged, no duplicate left.</div></div>`;
+  const n = $("#wn"), ig = $("#wi"), same = $("#wsame"), btn = $("#wgo");
+  const clean = v => v.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
+  const back = () => go(view.back || { name: "people" });
+  const merge = to => {
+    edit({ op: "merge", person: pid, into: to.id });
+    if (clean(ig.value) && !me.ig && !to.ig) edit({ op: "ig", person: to.id, ig: clean(ig.value) });
+    toast(`${me.name} → ${to.name} ✓`);
+    back();
+  };
+  const exact = () => people().find(p => p.id !== pid && p.name.toLowerCase() === n.value.trim().toLowerCase());
+  const check = () => {
+    const t = normName(n.value);
+    const hits = t ? people().filter(p => p.id !== pid && (normName(p.name).includes(t) || normName(p.ig).includes(t)))
+      .sort((a, b) => isUnknown(a) - isUnknown(b) || (normName(b.name) === t) - (normName(a.name) === t) || a.name.length - b.name.length).slice(0, 8) : [];
+    same.innerHTML = hits.length ? `<div class="lbl muted" style="font-size:12px;margin-bottom:2px">Same person as…</div>
+      <div class="chips">${hits.map(p => `<button data-to="${esc(p.id)}">= ${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</button>`).join("")}</div>` : "";
+    same.querySelectorAll("[data-to]").forEach(b => b.onclick = () => merge(people().find(p => p.id === b.dataset.to)));
+    const x = exact();
+    btn.disabled = !n.value.trim() || (n.value.trim() === me.name && clean(ig.value) === (me.ig || ""));
+    btn.textContent = x ? `✓ Same as ${x.name} — merge` : "✓ Save name";
+  };
+  const save = () => {
+    if (btn.disabled) return;
+    const x = exact();
+    if (x) return merge(x);
+    const name = n.value.trim(), handle = me.ig ? "" : clean(ig.value);
+    edit({ op: "rename", person: pid, name, ig: handle });
+    toast(`${name} ✓`);
+    back();
+  };
+  n.oninput = check; ig.oninput = check;
+  n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+  ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+  btn.onclick = save;
+  check();
+  n.focus();
+}
+
 function eventClips(eid) {
   const fs = snap.files.filter(f => f.e === eid).map(f => clip(f.id));
   const by = { todo: f => !f.people.length, unrated: f => !f.rating, all: () => true, best: f => f.rating >= 4 }[filter];
@@ -717,12 +843,13 @@ async function renderClip(main, bar) {
   snap.files.forEach(x => x.e === ev.id && add(x.cat, x.round));
   const rounds = [...spots.values()];
   const here = r => (r.cat || null) === (f.cat || null) && (r.round || null) === (f.round || null);
-  view.pick = view.pick || [...f.people];
+  view.pick = [...new Set((view.pick || f.people).map(realId))];
   const props = f.props.filter(p => !view.pick.includes(p.id));
   main.innerHTML = `
     <div class="stars">${[1, 2, 3, 4, 5].map(n => `<button data-r="${n}" class="${f.rating >= n ? "lit" : ""}">★</button>`).join("")}</div>
     <div class="section"><div class="lbl">Who</div>
-      <div class="chips">${view.pick.map(id => `<button class="on" data-rm="${id}">${esc(personName(id))} ✕</button>`).join("")
+      <div class="chips">${view.pick.map(id => `<button class="on" data-rm="${id}">${esc(personName(id))} ✕</button>${
+          people().some(p => p.id === id) ? `<button data-who="${id}" title="Rename / merge">✎</button>` : ""}`).join("")
         || `<span class="muted">${f.legacy ? "Old filename: " + esc(f.name) : "Nobody yet"}</span>`}</div>
       ${props.length ? `<div class="chips">${props.map((p, i) => `<button data-p="${i}">${p.src === "filename" ? "📄" : "🎙"} ${esc(p.name)}${p.id ? "" : " (new)"}</button>`).join("")}</div>` : ""}
       <input id="q" placeholder="Search or add a person" autocomplete="off">
@@ -748,6 +875,7 @@ async function renderClip(main, bar) {
     const r = +b.dataset.r; edit({ op: "rate", file_id: f.id, rating: f.rating === r ? null : r }); render();
   });
   main.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { view.pick = view.pick.filter(x => x !== b.dataset.rm); render(); });
+  main.querySelectorAll("[data-who]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.who, back: { ...view } }));
   main.querySelectorAll("[data-p]").forEach(b => b.onclick = () => {
     const p = props[+b.dataset.p];
     const known = p.id || people().find(x => x.name.toLowerCase() === p.name.toLowerCase())?.id;
@@ -800,7 +928,8 @@ function newPerson(name) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e } : { name: "events" });   // person → events
+$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e }
+  : view.name === "who" ? (view.back || { name: "people" }) : { name: "events" });   // person / people → events
 $("#sync").onclick = () => sync(false);
 addEventListener("online", () => NATIVE && sync(true));
 
