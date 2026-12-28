@@ -59,6 +59,14 @@
   .here.warn { border-color:var(--amber); }
   .here .big { width:100%; font-size:17px; padding:13px; }
   .here .row button { flex:1; }
+  /* 📸 New screenshots (DAN-283) */
+  .shot { display:flex; flex-direction:column; gap:10px; }
+  .shot .pic { background:#000; border-radius:12px; min-height:120px; display:flex; align-items:center; justify-content:center;
+               overflow:hidden; color:var(--text3); font-size:13px; }
+  .shot .pic img { width:100%; max-height:42vh; object-fit:cover; object-position:top; display:block; }
+  .shot .pic.big img { max-height:none; object-fit:contain; }
+  select { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
+           padding:10px 12px; width:100%; }
 
   /* ── focus view: the clip fills the phone, controls float over it ── */
   body.focus header { display:none; }
@@ -276,7 +284,7 @@ async function sync(quiet) {
   }
   $("#sync").disabled = false;
   // never redraw under the user's fingers (search box, picked names) unless the data changed
-  if (!["clip", "person"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
+  if (!["clip", "person", "shot"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -373,6 +381,7 @@ function render() {
   if (view.name === "events") return renderEvents(main);
   if (view.name === "here") return renderHerePick(main);
   if (view.name === "person") return renderNewPerson(main);
+  if (view.name === "shot") return renderShot(main, bar);
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
 }
@@ -392,6 +401,7 @@ function renderEvents(main) {
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
   main.innerHTML = `<div class="muted" style="margin-bottom:8px;font-size:12px">Data from the laptop: ${esc(snapTime())} · tap ⟳ for the newest</div>
     ${hereCard()}
+    ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
     <button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
@@ -399,6 +409,7 @@ function renderEvents(main) {
     ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}`;
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
+  if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
   wireHereCard();
 }
 
@@ -534,6 +545,110 @@ function renderNewPerson(main) {
   ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   go_.onclick = save;
   n.focus();
+}
+
+// ── 📸 New screenshots (DAN-283) ──
+// Screenshot of a dancer's Instagram → the laptop reads the handle; here: name
+// + Enter = person (or the one who has that Instagram) + Instagram + "was at"
+// the event, and the screenshot goes into the event's screenshots/ folder.
+const cleanIg = v => (v || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "").toLowerCase();
+function shotsLeft() {
+  const done = new Set(sent.concat(queue).filter(o => o.op === "shot_used").map(o => o.shot));
+  return (snap?.shots || []).filter(s => !done.has(s.id));
+}
+const shotUrls = {};
+async function shotPic(s) {
+  if (!s.th) return null;
+  if (!shotUrls[s.id]) shotUrls[s.id] = fileUrl(cfg.folder + "/" + s.th).catch(e => { delete shotUrls[s.id]; throw e; });
+  return shotUrls[s.id];
+}
+// which event: the one it's already in → where you checked in (📍) → the one its time fits
+function shotEvent(s) {
+  const h = hereNow();
+  return s.e || (h && h.event_id) || s.sug || "";
+}
+function renderShot(main, bar) {
+  const list = shotsLeft();
+  if (!list.length) { toast("📸 All screenshots done ✓"); return go({ name: "events" }); }
+  let i = list.findIndex(s => s.id === view.id);
+  if (i < 0) { i = Math.min(view.i || 0, list.length - 1); view.id = list[i].id; }
+  view.i = i;
+  const s = list[i];
+  $("#title").textContent = `📸 ${i + 1} / ${list.length}`;
+  const when = s.t ? `${dayLabel(s.t.slice(0, 10))} ${s.t.slice(11, 16)}` : "";
+  const ev0 = view.ev || shotEvent(s);
+  const evs = snap.events.filter(e => !e.backlog || e.id === ev0).slice(0, 40);
+  const h = hereNow();
+  const opts = (h && !snap.events.some(e => e.id === h.event_id) ? [{ id: h.event_id, name: h.name, date: h.day }] : []).concat(evs);
+  main.innerHTML = `<div class="shot">
+      <div class="pic" id="pic">${s.ready ? (s.th ? "Loading picture…" : "No picture (the laptop couldn't read it)") : "⏳ The laptop hasn't made the picture yet"}</div>
+      <div class="muted" style="font-size:12px">${esc(when)} · ${esc(s.name)}</div>
+      <input id="sig" placeholder="Instagram" autocomplete="off" autocapitalize="none" enterkeyhint="next" value="${esc(view.ig ?? s.h)}">
+      <div id="smatch"></div>
+      <input id="sn" placeholder="Name" autocomplete="off" enterkeyhint="done" value="${esc(view.nm || "")}">
+      <div id="sdup"></div>
+      <select id="sev">${ev0 ? "" : `<option value="">— which event? —</option>`}${opts.map(e =>
+        `<option value="${esc(e.id)}" ${e.id === ev0 ? "selected" : ""}>${esc(e.name)}${e.date ? " · " + esc(e.date) : ""}</option>`).join("")}</select>
+      <div class="muted" style="font-size:12px">Saves the person + Instagram, adds them to 📋 Who was there,
+        and files the screenshot in the event's screenshots folder.</div></div>`;
+  bar.hidden = false;
+  bar.innerHTML = `<button id="sskip">Not a person</button><button id="slater">Later ›</button>
+    <button id="sgo" class="accent">✓ Save</button>`;
+  const ig = $("#sig"), n = $("#sn"), sev = $("#sev"), go_ = $("#sgo");
+  let same = view.same || null;
+  const keep = () => { view.ig = ig.value; view.nm = n.value; view.ev = sev.value; view.same = same; };
+  const who = () => {
+    const handle = cleanIg(ig.value), nm = n.value.trim();
+    const byIg = handle ? people().find(p => (p.ig || "").toLowerCase() === handle) : null;
+    if (byIg && (!nm || nm.toLowerCase() === byIg.name.toLowerCase())) return { pid: byIg.id, name: byIg.name, handle, known: true };
+    const name = nm || handle;
+    const hits = name ? people().filter(p => p.name.toLowerCase() === name.toLowerCase()) : [];
+    return { name, handle, byIg, hits };
+  };
+  const check = () => {
+    const w = who();
+    $("#smatch").innerHTML = w.known ? `<div class="pill" style="display:inline-block">✓ ${esc(w.name)} already has @${esc(w.handle)}</div>`
+      : w.byIg ? `<div class="muted" style="font-size:12px">@${esc(w.handle)} belongs to ${esc(w.byIg.name)} — clear the name to use them</div>` : "";
+    if (!w.hits || !w.hits.length) same = null;
+    $("#sdup").innerHTML = w.hits && w.hits.length ? `<div class="muted" style="margin-bottom:6px">“${esc(w.name)}” is already in BattleVault — same person?</div>
+      <div class="chips">${w.hits.map(p => `<button data-same="${p.id}" class="${same === p.id ? "on" : ""}">same as ${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</button>`).join("")}
+      <button data-same="new" class="${same === "new" ? "on" : ""}">no — new person</button></div>` : "";
+    $("#sdup").querySelectorAll("[data-same]").forEach(b => b.onclick = () => { same = b.dataset.same; check(); });
+    go_.disabled = !w.name || !sev.value || (w.hits && w.hits.length && !same);
+    keep();
+  };
+  const next = () => {
+    view.ig = view.nm = view.ev = view.same = undefined;
+    const rest = shotsLeft();
+    if (!rest.length) { toast("📸 All screenshots done ✓"); return go({ name: "events" }); }
+    const k = Math.min(i, rest.length - 1);
+    go({ name: "shot", id: rest[k].id === s.id ? rest[(k + 1) % rest.length].id : rest[k].id, i: k });
+  };
+  const save = () => {
+    check();
+    if (go_.disabled) { (!sev.value ? sev : n).focus(); return; }
+    const w = who(), eid = sev.value;
+    let pid = w.pid;
+    if (!pid && same && same !== "new") { pid = same; if (w.handle) edit({ op: "ig", person: pid, ig: w.handle }); }
+    if (!pid) { pid = "new_" + Math.random().toString(36).slice(2, 10);
+      edit({ op: "person", temp_id: pid, name: w.name, ig: w.handle, force_new: same === "new" }); }
+    edit({ op: "attend", person: pid, event_id: eid });
+    edit({ op: "shot_used", shot: s.id, person: pid, event_id: eid });
+    toast(`✓ ${w.name}${w.handle ? " @" + w.handle : ""} — was at ${evName(eid)}`);
+    next();
+  };
+  ig.oninput = check; n.oninput = check; sev.onchange = check;
+  ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); n.focus(); } };
+  n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+  go_.onclick = save;
+  $("#slater").onclick = () => { const rest = shotsLeft(); go({ name: "shot", id: rest[(i + 1) % rest.length].id }); };
+  $("#sskip").onclick = () => { edit({ op: "shot_used", shot: s.id, skip: true }); toast("Not a person — off the list"); next(); };
+  $("#pic").onclick = () => $("#pic").classList.toggle("big");
+  check();
+  n.focus();
+  shotPic(s).then(u => { if (u && view.id === s.id && $("#pic")) $("#pic").innerHTML = `<img src="${esc(u)}" alt="">`; })
+    .catch(e => { if ($("#pic") && view.id === s.id) $("#pic").textContent = navigator.onLine ? "Can't load the picture: " + e.message : "Offline — picture needs signal"; });
+  const nx = list[i + 1]; if (nx) shotPic(nx).catch(() => {});      // the next one is ready when you get there
 }
 
 function eventClips(eid) {
