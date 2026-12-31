@@ -9,8 +9,11 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -18,6 +21,7 @@ import android.widget.FrameLayout;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -25,6 +29,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -37,6 +43,11 @@ import java.util.concurrent.Executors;
  * laptop does. pCloud refuses file links to websites ("Invalid link referer"),
  * so the page hands its pCloud requests to Bridge, which sends them from the
  * app itself (no website attached).
+ *
+ * Video (DAN-330): pCloud makes a 720p stream on the fly (FLV, no CORS headers).
+ * The page asks for <page>/__bvstream?u=<pCloud stream link>; the app fetches
+ * that link itself and hands the bytes over as if they came from the page's
+ * own site, so the page's player (mpegts.js) may read them.
  */
 public class MainActivity extends Activity {
     static final String HOST = "realbigi.github.io";
@@ -72,6 +83,18 @@ public class MainActivity extends Activity {
                 if (HOST.equals(u.getHost())) return false;          // our own pages stay in the app
                 openOutside(u);                                      // anything else: the phone's browser
                 return true;
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                return stream(req);
+            }
+        });
+        // requests that pass through the page's offline cache (sw.js) land here
+        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebResourceRequest req) {
+                return stream(req);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -156,6 +179,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void get(String id, String url) { send(id, url, null, null); }
 
+        /** The page checks for this: this app serves <page>/__bvstream (DAN-330). */
+        @JavascriptInterface
+        public int streamProxy() { return 1; }
+
         @JavascriptInterface
         public void upload(String id, String url, String filename, String text) { send(id, url, filename, text); }
     }
@@ -203,6 +230,37 @@ public class MainActivity extends Activity {
                     + JSONObject.quote(body) + ")";
             runOnUiThread(() -> web.evaluateJavascript(js, null));
         });
+    }
+
+    // ── pCloud's 720p stream for the page's player (DAN-330) ───────────────
+    /** Runs on a WebView network thread, so it may wait for pCloud. null = not ours, load as usual. */
+    private WebResourceResponse stream(WebResourceRequest req) {
+        Uri u = req.getUrl();
+        if (!HOST.equals(u.getHost()) || u.getPath() == null || !u.getPath().endsWith("/__bvstream")) return null;
+        Map<String, String> h = new HashMap<>();
+        h.put("Access-Control-Allow-Origin", "*");
+        h.put("Cache-Control", "no-store");
+        String target = u.getQueryParameter("u");
+        if (target == null || !allowed(target)) return fail(403, "Forbidden", h);
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(target).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(60000);       // pCloud makes the stream as it goes
+            String range = req.getRequestHeaders() == null ? null : req.getRequestHeaders().get("Range");
+            if (range != null) c.setRequestProperty("Range", range);
+            int status = c.getResponseCode();
+            if (status >= 400) { c.disconnect(); return fail(status, "pCloud error", h); }
+            String type = c.getContentType();
+            return new WebResourceResponse(type == null ? "video/x-flv" : type.split(";")[0].trim(), null,
+                    status, status == 206 ? "Partial Content" : "OK", h, c.getInputStream());
+        } catch (Exception e) {
+            return fail(502, "No connection", h);
+        }
+    }
+
+    private static WebResourceResponse fail(int status, String why, Map<String, String> h) {
+        return new WebResourceResponse("text/plain", "utf-8", status, why, h,
+                new ByteArrayInputStream(why.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String read(InputStream in) throws Exception {

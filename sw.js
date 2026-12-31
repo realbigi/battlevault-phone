@@ -1,7 +1,7 @@
 // App shell cache — the phone app opens with no signal. Videos and pCloud API
 // calls always go to the network (they aren't cached here).
-const SHELL = "bv-shell-v12";
-const FILES = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
+const SHELL = "bv-shell-v13";
+const FILES = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png", "mpegts.js"];
 self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith("bv-shell") && k !== SHELL).map(k => caches.delete(k))))
@@ -9,6 +9,7 @@ self.addEventListener("activate", e => e.waitUntil(
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if (u.origin !== location.origin || e.request.method !== "GET") return;
+  if (u.pathname.endsWith("/__bvstream")) return;   // the app hands the pCloud stream over itself (DAN-330)
   // network first so updates land, cache when offline
   e.respondWith(fetch(e.request).then(r => {
     const copy = r.clone(); caches.open(SHELL).then(c => c.put(e.request, copy)); return r;
