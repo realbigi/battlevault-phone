@@ -1519,8 +1519,9 @@ function renderEvent(main) {
       <button id="wwt" style="flex:1">📋 Who was there · ${there.length}</button></div>
     <div class="row" style="margin-bottom:10px"><button id="srt" style="flex:1">🗂 Sort${unsorted ? ` · ${unsorted}` : " ✓"}</button>
       <button id="rls" style="flex:1">🎭 Roles${LIB && rolesMissing(ev).length ? " *" : " ✓"}</button></div>
-    <button id="wmk" style="width:100%;margin-bottom:10px" ${wmTodo ? "" : "disabled"}>💧 ${wmTodo ? `Watermark · ${wmTodo}` : wmBusy ? "Watermarking" : "Watermarked ✓"}${
-      wmBusy ? ` · ⏳ ${wmBusy} on the laptop` : ""}</button>
+    <div class="row" style="margin-bottom:10px"><button id="wmk" style="flex:1" ${wmTodo ? "" : "disabled"}>💧 ${wmTodo ? `Watermark · ${wmTodo}` : wmBusy ? "Rendering" : "Watermark ✓"}${
+      wmBusy ? ` · ⏳ ${wmBusy}` : ""}</button>
+      ${STREAMS ? `<button id="off" style="flex:1">${offLabel(ev.id)}</button>` : ""}</div>
     <div id="wwl" hidden class="section"><div class="chips">${there.map(id => `<button data-wp="${esc(id)}">${esc(personName(id))}${onClip.has(id) ? "" : " · 📱"}</button>`).join("")
       || `<span class="muted">Nobody yet</span>`}</div>
       <div class="muted" style="font-size:12px">📱 = there, not on a clip. Add someone: 👥 People → them → “Was at”.</div></div>
@@ -1531,6 +1532,7 @@ function renderEvent(main) {
         <div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
         <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}
           ${!f.people.length && f.g?.length ? " · 🤖 " + esc(f.g.map(personName).join(" & ")) : !f.people.length && f.props.length ? " · 💡 " + esc(f.props[0].name) : ""}</div></div>
+        ${offIds.has(f.id) ? `<span class="muted" title="On the phone — plays without signal">📥</span>` : ""}
         ${(st => st ? `<span class="pill ${st.k === "err" ? "warn" : ""}" title="${esc(st.t)}">${st.k === "err" ? "⚠" : "⏳"}</span>` : "")(clipState(f.id))}</div>`).join("")
       || `<div class="muted">Nothing here 🎉</div>`}</div>`;
   main.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; SS("filter", filter); render(); });
@@ -1571,6 +1573,7 @@ function renderEvent(main) {
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
   $("#srt").onclick = () => go({ name: "sort", e: ev.id });
+  if ($("#off")) $("#off").onclick = () => offTap(ev);
   $("#wmk").onclick = () => {
     if (!confirm(`Watermark ${wmTodo} clip${wmTodo === 1 ? "" : "s"} of ${ev.short || ev.name}? The laptop renders them${laptopOn() ? "" : " once it's on"}.`)) return;
     edit({ op: "watermark", event_id: ev.id });
@@ -1873,13 +1876,13 @@ const kind = s => s.hls ? "hls" : s.flv ? "flv-" + s.q : "file";
 function qTag(s) {
   const b = $("#fq"); if (!b) return;
   b.hidden = !STREAMS && !HLS;
-  if (s) b.dataset.now = s.hls ? "hls" : s.flv ? QUAL[s.q].tag : s.path === clip($("#stage")?.dataset.id)?.pv ? "720p copy" : "Full";
+  if (s) b.dataset.now = s.off ? "📥 on the phone" : s.hls ? "hls" : s.flv ? QUAL[s.q].tag : s.path === clip($("#stage")?.dataset.id)?.pv ? "720p copy" : "Full";
   let now = b.dataset.now || "…";
   if (now === "hls") {                    // what pCloud's stream is showing right now: 540p / 720p / 1080p
     const v = $("#vid"), px = v && Math.min(v.videoWidth, v.videoHeight);
     now = px ? Math.round(px / 10) * 10 + "p" : "Auto";
   }
-  b.textContent = now + (qPick === "auto" ? " · auto" : "");
+  b.textContent = now + (qPick === "auto" && !now.startsWith("📥") ? " · auto" : "");
 }
 function qMenu() {
   const st = $("#stage"); let m = st.querySelector(".qmenu");
@@ -2012,6 +2015,7 @@ function flvShow() {
 }
 function flvSeek(t) {
   if (!fp) return;
+  if (fp.list[fp.k]?.off) { fp.el.currentTime = Math.max(0, Math.min(t, (fp.el.buffered.length ? fp.el.buffered.end(fp.el.buffered.length - 1) : t) - 0.3)); return; }
   const rel = t - fp.off, b = fp.el.buffered;
   for (let i = 0; i < b.length; i++) {
     if (rel >= b.start(i) && rel <= b.end(i) - 0.5) { fp.el.currentTime = rel; return; }   // already here
@@ -2044,7 +2048,7 @@ function unload(v) {
 let ahead = null;                       // { id, path, el, flv?, player?, url? }
 async function preloadNext(f) {
   const nid = view.list?.[view.list.indexOf(f.id) + 1];
-  if (!nid || ahead?.id === nid || !navigator.onLine) return;
+  if (!nid || ahead?.id === nid || !navigator.onLine || offIds.has(nid)) return;   // 📥 saved: nothing to fetch
   for (const s of sources(clip(nid))) {
     try {
       const url = await linkFor(s);
@@ -2115,9 +2119,89 @@ async function play(f, list, k, at = 0) {
     }
   }
 }
+// ── 📥 Offline clips for flights (DAN-279) ──
+// An event's clips saved on the phone (the page's own storage): the stored 720p
+// copy where there is one, else pCloud's 480p stream (~6 MB a minute), fetched
+// through the app. A saved clip plays from the phone first — no signal needed.
+const OFF = "bv-offline", offKey = id => new Request(new URL("__offline/" + id, location.href).href);
+const offIds = new Set();
+let offJob = null;                       // { e, done, total, stop }
+caches.open(OFF).then(c => c.keys()).then(ks => { ks.forEach(r => offIds.add(r.url.split("/__offline/")[1])); if (offIds.size && view.name === "event") render(); }).catch(() => {});
+const offClips = eid => liveFiles().filter(f => f.e === eid && (f.pv || f.wm || f.og));
+function offLabel(eid) {
+  if (offJob?.e === eid) return `📥 ${offJob.done}/${offJob.total} · stop`;
+  const all = offClips(eid), have = all.filter(f => offIds.has(f.id)).length;
+  return have && have === all.length ? `📥 Offline ✓` : have ? `📥 Offline ${have}/${all.length}` : "📥 Offline";
+}
+async function offSave(f) {
+  const s = f.pv ? { path: f.pv } : { path: f.wm || f.og, flv: 1, q: "low" };
+  const url = await linkFor(s);
+  const r = await fetch(new URL("__bvstream", location.href).href + "?u=" + encodeURIComponent(url));
+  if (!r.ok) throw new Error("pCloud " + r.status);
+  const b = await r.blob();
+  if (b.size < 50000) throw new Error("too small (" + b.size + " bytes)");
+  await (await caches.open(OFF)).put(offKey(f.id), new Response(b, { headers: { "content-type": s.flv ? "video/x-flv" : "video/mp4" } }));
+  offIds.add(f.id);
+}
+async function offTap(ev) {
+  if (offJob) { offJob.stop = true; return; }
+  const all = offClips(ev.id), todo = all.filter(f => !offIds.has(f.id));
+  if (!todo.length) {
+    if (!confirm(`Remove the ${all.length} offline clip${all.length === 1 ? "" : "s"} of ${ev.short || ev.name} from the phone?`)) return;
+    const c = await caches.open(OFF);
+    for (const f of all) { await c.delete(offKey(f.id)); offIds.delete(f.id); }
+    toast("📥 Removed from the phone"); return render();
+  }
+  const mb = Math.round(todo.reduce((a, f) => a + (+f.dur || 120) * (f.pv ? 0.25 : 0.11), 0));
+  let free = "";
+  try { const e = await navigator.storage.estimate(); free = ` (${Math.round((e.quota - e.usage) / 1e9)} GB free for the app)`; } catch {}
+  if (!confirm(`Save ${todo.length} clip${todo.length === 1 ? "" : "s"} of ${ev.short || ev.name} on the phone — about ${mb} MB${free}? Best on Wi-Fi. Tap again to stop.`)) return;
+  navigator.storage?.persist?.().catch(() => {});       // ask Android not to clear them when space is short
+  offJob = { e: ev.id, done: 0, total: todo.length, stop: false };
+  let failed = 0;
+  for (const f of todo) {
+    if (offJob.stop) break;
+    if ($("#off")) $("#off").textContent = offLabel(ev.id);
+    try { await offSave(f); } catch (e) { failed++; console.warn("offline", f.id, e.message); if (!navigator.onLine) break; }
+    offJob.done++;
+  }
+  const done = offJob.done - failed, stopped = offJob.stop;
+  offJob = null;
+  toast(`📥 ${done} clip${done === 1 ? "" : "s"} saved on the phone${failed ? `, ${failed} failed` : ""}${stopped ? " (stopped)" : ""}`);
+  if (view.name === "event") render();
+}
+// the saved copy, as a player; null = not saved (or unreadable) → stream as usual
+async function offPlay(f, list) {
+  if (!offIds.has(f.id)) return false;
+  try {
+    const r = await (await caches.open(OFF)).match(offKey(f.id));
+    if (!r || !onClip(f)) return false;
+    const flv = /flv/.test(r.headers.get("content-type") || ""), url = URL.createObjectURL(await r.blob());
+    if (offPlay.url) URL.revokeObjectURL(offPlay.url);   // the last saved clip's copy leaves memory
+    offPlay.url = url;
+    const off = { path: "offline", off: 1, ...(flv ? { flv: 1, q: "low" } : {}) }, l = [off, ...list];
+    if (!flv) { const el = $("#vid"); el.src = url; mount(f, el, l, 0); qTag(off); return true; }
+    await loadMpegts();
+    if (!onClip(f)) return true;
+    const el = document.createElement("video");
+    const p = mpegts.createPlayer({ type: "flv", isLive: true, hasAudio: true, hasVideo: true, url },
+      { enableWorker: false, lazyLoad: false, liveBufferLatencyChasing: false, autoCleanupSourceBuffer: false });
+    p.bv = { done: false, err: null, cb: null };
+    p.on(mpegts.Events.ERROR, (t, d) => { p.bv.err = t + " " + d; p.bv.cb && p.bv.cb("err"); });
+    p.on(mpegts.Events.LOADING_COMPLETE, () => { p.bv.done = true; p.bv.cb && p.bv.cb("done"); });
+    p.attachMediaElement(el); p.load();
+    flvAdopt(f, el, p, url, 0, l, 0);
+    qTag(off);
+    return true;
+  } catch (e) { console.warn("offline play", e); return false; }
+}
 function loadVideo(f) {
   flvControls(); qTag();
   const list = sources(f);
+  if (offIds.has(f.id)) { offPlay(f, list).then(ok => { if (!ok && onClip(f)) loadVideo2(f, list); }); return; }
+  loadVideo2(f, list);
+}
+function loadVideo2(f, list) {
   if (!list.length) { $("#vmsg").textContent = "No video for this clip yet."; return; }
   if (ahead?.id === f.id) {
     const a = ahead; ahead = null;
