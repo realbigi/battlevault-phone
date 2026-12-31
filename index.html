@@ -51,6 +51,11 @@
   .bar { position:fixed; left:0; right:0; bottom:0; display:flex; gap:8px; padding:10px 14px calc(10px + env(safe-area-inset-bottom));
          background:rgba(17,18,20,.96); border-top:1px solid var(--line); }
   .bar button { flex:1; }
+  /* 🗂 Sort: what to do with the picked clips, over the list (DAN-339) */
+  .bar:has(.sheet) { z-index:6; background:var(--bg); }
+  .bar .sheet { flex:1; max-height:52vh; overflow-y:auto; }
+  .bar .sheet button { flex:none; }
+  .bar .sheet .row > *, .bar .sheet .grid2 > * { min-width:0; }
   .bar[hidden] { display:none; }   /* display:flex above would beat the hidden attribute */
   .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#2b2f36; padding:10px 16px;
            border-radius:10px; font-size:14px; z-index:20; max-width:90vw; }
@@ -340,7 +345,7 @@ async function sync(quiet) {
   // and never while a name is half typed or a "same person? merge" question is open (DAN-337)
   const a = document.activeElement;
   const typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value || document.querySelector(".nb-o:not(:empty)");
-  if (!typing && (!["clip", "person", "shot", "people", "who", "notes", "sendp", "roles"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
+  if (!typing && (!["clip", "person", "shot", "people", "who", "notes", "sendp", "roles", "sort"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -382,7 +387,8 @@ function clip(id) {
     if (o.file_id !== id) continue;
     if (o.op === "rate") f.rating = o.rating;
     if (o.op === "assign") { f.people = o.people; f.legacy = false; if (o.round) f.round = o.round; }
-    if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; }
+    if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; f.kept = 0; }
+    if (o.op === "keep") { f.round = null; f.cat = null; f.kept = 1; }
   }
   f.people = [...new Set((f.people || []).map(realId))];     // merged people show once
   return f;
@@ -420,7 +426,7 @@ function updateSyncBtn() {
 function render() {
   updateSyncBtn();
   const main = $("#main"), bar = $("#bar");
-  bar.hidden = true; $("#back").hidden = view.name === "events";
+  bar.hidden = true; main.style.paddingBottom = ""; $("#back").hidden = view.name === "events";
   document.body.classList.toggle("focus", view.name === "clip" && !!snap && !!cfg.token);
   if (view.name !== "clip") { unload($("#stage video")); $("#stage")?.remove(); unload(ahead?.el); ahead = null; }
   if (!NATIVE) {                      // a browser: pCloud blocks websites, the app does the work
@@ -487,10 +493,13 @@ function render() {
   if (view.name === "sendp") return renderSendPerson(main, bar);
   if (view.name === "notes") return renderNotes(main);
   if (view.name === "roles") return renderRoles(main);
+  if (view.name === "sort") return renderSort(main, bar);
 }
 
 // 🗑 deleted on the phone: gone from every list at once; the laptop does the real delete (DAN-336)
-const goneIds = () => new Set(sent.concat(queue).filter(o => o.op === "delete_file").map(o => o.file_id));
+// 🗂 shelved as not-a-clip, moved to another event or private: out of this list at once too (DAN-339)
+const goneIds = () => new Set(sent.concat(queue).filter(o => ["delete_file", "move_event", "private"].includes(o.op)
+  || (o.op === "ref_folder" && o.folder)).map(o => o.file_id));
 const liveFiles = () => { const g = goneIds(); return snap.files.filter(f => !g.has(f.id)); };
 function evStats(eid) {
   const fs = liveFiles().filter(f => f.e === eid).map(f => clip(f.id));
@@ -1189,6 +1198,103 @@ function renderRoles(main) {
   q.focus();
 }
 
+// ── 🗂 Sort (DAN-339): the laptop's Sort step — clips into rounds, many at once ──
+// Unsorted first, in filming order. Tap clips to pick them, then: a round (or a
+// new one), keep here, not a clip → names/ screenshots/ setups/, another event,
+// private after all, delete. The laptop moves the files; here it's instant.
+const isSortedClip = f => !!(f.round || f.cat || f.kept);
+// every place a clip can go in this event: each part and its rounds (the bracket
+// when there are no parts), and whatever its clips already use
+function spotsOf(ev) {
+  const spots = new Map();
+  const add = (cat, round) => { if (cat || round) spots.set(JSON.stringify([cat || null, round || null]), { cat: cat || null, round: round || null }); };
+  if (!ev.categories.length) (ev.bracket || []).forEach(r => add(null, r));
+  ev.categories.forEach(c => { add(c.name, null); (c.rounds || []).forEach(r => add(c.name, r)); });
+  liveFiles().forEach(x => x.e === ev.id && add(x.cat, x.round));
+  return [...spots.values()];
+}
+const spotLabel = r => [r.cat, r.round].filter(Boolean).join(" / ") || "kept here";
+function sortFlag(f, med) {
+  if (f.dur === -1) return "broken";
+  return f.dur > 0 && (f.dur < 8 || (med && f.dur < med * 0.35)) ? "short" : null;
+}
+function renderSort(main, bar) {
+  const ev = snap.events.find(e => e.id === view.e);
+  $("#title").textContent = "🗂 " + (ev.short || ev.name);
+  const all = liveFiles().filter(f => f.e === ev.id).map(f => clip(f.id))
+    .sort((a, b) => (a.at || 0) - (b.at || 0) || a.name.localeCompare(b.name));
+  const ds = all.map(f => f.dur).filter(d => d > 0).sort((a, b) => a - b), med = ds.length ? ds[ds.length >> 1] : 0;
+  const lists = { unsorted: all.filter(f => !isSortedClip(f)), sorted: all.filter(isSortedClip), check: all.filter(f => sortFlag(f, med)) };
+  const tab = view.tab || (lists.unsorted.length ? "unsorted" : "sorted");
+  const list = lists[tab];
+  const sel = new Set((view.sel || []).filter(id => list.some(f => f.id === id)));
+  view.sel = [...sel];
+  const spots = spotsOf(ev);
+  const fmt = s => s > 0 ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}` : "";
+  const places = snap.places || [];
+  const panel = sel.size ? `<div class="sheet" id="sortp">
+      <div class="lbl" style="font-size:12px;color:var(--text3);margin-bottom:4px">${sel.size} picked → put into</div>
+      <div class="chips">${spots.map((r, k) => `<button data-sp="${k}">${esc(spotLabel(r))}</button>`).join("")}</div>
+      <div class="row">${ev.categories.length ? `<select id="ncat" style="width:40%">${ev.categories.map(c => `<option>${esc(c.name)}</option>`).join("")}</select>` : ""}
+        <input id="nround" placeholder="＋ new round" enterkeyhint="done"></div>
+      <div class="chips" style="margin-top:8px"><button data-keep="1">📌 Keep here</button>
+        ${[...sel].some(id => isSortedClip(all.find(f => f.id === id))) ? `<button data-uns="1">↩ Unsorted</button>` : ""}
+        <button data-del="1">🗑 Delete</button></div>
+      <div class="muted" style="margin-top:6px">Not a clip →</div>
+      <div class="chips">${["names", "screenshots", "setups"].map(r => `<button data-ref="${r}">${r}/</button>`).join("")}</div>
+      <div class="grid2"><select id="toev"><option value="">📦 Another event…</option>${snap.events.filter(e => e.id !== ev.id).slice(0, 40)
+          .map(e => `<option value="${esc(e.id)}">${esc(e.name)}${e.date ? " · " + esc(e.date) : ""}</option>`).join("")}</select>
+        <select id="topriv"><option value="">🔒 Private after all…</option><option value="__date">By date (${esc((snap.private_root || "").split("/").slice(-2).join("/"))})</option>
+          ${places.map(p => `<option value="${esc(p)}">${esc(p.split("/").slice(-2).join("/"))}</option>`).join("")}</select></div>
+    </div>` : "";
+  main.innerHTML = `${laptopOn() ? "" : laptopLine()}
+    <div class="tabs">${[["unsorted", "Unsorted"], ["sorted", "Sorted"], ["check", "⚠ Check"]].map(([k, l]) =>
+      `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l} · ${lists[k].length}</button>`).join("")}</div>
+    ${tab === "check" ? `<div class="muted" style="margin-bottom:8px">Broken files and clips much shorter than the rest — probably a mistake.</div>` : ""}
+    <div class="row" style="margin-bottom:8px"><span class="muted" style="flex:1">${tab === "unsorted" && !list.length ? "All sorted 🎉" : "Tap clips to pick them · ▶ plays"}</span>
+      ${list.length ? `<button id="selall">${sel.size === list.length ? "None" : "All"}</button>` : ""}</div>
+    <div class="list">${list.map(f => `<div data-s="${f.id}" style="${sel.has(f.id) ? "border-color:var(--teal);background:#16302d" : ""}">
+        <div style="width:22px;text-align:center">${sel.has(f.id) ? "✓" : "○"}</div>
+        <div class="grow"><div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
+          <div class="muted">${esc(isSortedClip(f) ? spotLabel(f) : "unsorted")}${f.dur ? " · " + fmt(f.dur) : ""}${f.at ? " · " + new Date(f.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}
+            ${sortFlag(f, med) ? ` · <span style="color:var(--amber)">${sortFlag(f, med) === "broken" ? "can't be read" : "short"}</span>` : ""}</div></div>
+        <button data-play="${f.id}">▶</button></div>`).join("")}</div>`;
+  const ids = () => [...sel];
+  const done = (msg, keepTab) => { view.sel = []; toast(msg + (laptopOn() ? "" : " — the laptop moves them once it's on")); render(); };
+  const n = () => sel.size > 1 ? `${sel.size} clips ` : "";
+  main.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { view.tab = b.dataset.tab; view.sel = []; render(); });
+  main.querySelectorAll("[data-s]").forEach(d => d.onclick = e => {
+    if (e.target.closest("[data-play]")) return;
+    const id = d.dataset.s; sel.has(id) ? sel.delete(id) : sel.add(id); view.sel = [...sel];
+    const y = scrollY; render(); scrollTo(0, y);
+  });
+  main.querySelectorAll("[data-play]").forEach(b => b.onclick = () => go({ name: "clip", e: ev.id, id: b.dataset.play, list: list.map(f => f.id), back: { ...view } }));
+  if ($("#selall")) $("#selall").onclick = () => { view.sel = sel.size === list.length ? [] : list.map(f => f.id); render(); };
+  main.style.paddingBottom = sel.size ? "56vh" : "";
+  if (!sel.size) return;
+  bar.innerHTML = panel; bar.hidden = false;
+  const place = r => { ids().forEach(id => edit({ op: "round", file_id: id, round: r.round, cat: r.cat || "" })); done(`${n()}→ ${spotLabel(r)} ✓`); };
+  bar.querySelectorAll("[data-sp]").forEach(b => b.onclick = () => place(spots[+b.dataset.sp]));
+  $("#nround").onkeydown = e => {
+    if (e.key !== "Enter" || !e.target.value.trim()) return;
+    e.preventDefault(); place({ cat: $("#ncat")?.value || null, round: e.target.value.trim() });
+  };
+  bar.querySelector("[data-keep]").onclick = () => { ids().forEach(id => edit({ op: "keep", file_id: id })); done(`${n()}kept here ✓`); };
+  const uns = bar.querySelector("[data-uns]");
+  if (uns) uns.onclick = () => { ids().forEach(id => edit({ op: "round", file_id: id, round: null, cat: "" })); done(`${n()}back to unsorted ✓`); };
+  bar.querySelector("[data-del]").onclick = () => {
+    if (!confirm(`Delete ${sel.size} clip${sel.size > 1 ? "s" : ""}? The original, the render and the phone's copy go to the pCloud Trash.`)) return;
+    ids().forEach(id => edit({ op: "delete_file", file_id: id })); done(`🗑 ${n()}deleted`);
+  };
+  bar.querySelectorAll("[data-ref]").forEach(b => b.onclick = () => { ids().forEach(id => edit({ op: "ref_folder", file_id: id, folder: b.dataset.ref })); done(`${n()}→ ${b.dataset.ref}/ ✓`); });
+  $("#toev").onchange = e => { const to = e.target.value; if (!to) return;
+    ids().forEach(id => edit({ op: "move_event", file_id: id, to_event_id: to }));
+    done(`📦 ${n()}→ ${snap.events.find(x => x.id === to)?.name || "event"}`); };
+  $("#topriv").onchange = e => { const v = e.target.value; if (!v) return;
+    ids().forEach(id => edit({ op: "private", file_id: id, folder: v === "__date" ? "" : v }));
+    done(`🔒 ${n()}moved to private — out of BattleVault`); };
+}
+
 // ── 📤 Send on the phone (DAN-334) ──
 // Same rules as the laptop's Send: one group link per person (the laptop makes it),
 // the DM from dmMessage.js, ✓ Sent per person, connectors carry the clips of
@@ -1345,6 +1451,7 @@ function renderEvent(main) {
   // 📋 Who was there: on a clip, or there without one (DAN-333)
   const who = whoOf(ev.id), onClip = new Set(snap.files.filter(f => f.e === ev.id).flatMap(f => (f.people || []).map(realId)));
   const there = [...new Set([...who.keys(), ...onClip])].filter(id => people().some(p => p.id === id));
+  const unsorted = liveFiles().filter(f => f.e === ev.id && !isSortedClip(clip(f.id))).length;
   const toSend = LIB ? sendGroups(ev.id).filter(g => (g.reach || !g.d.via) && groupState(g).k <= 1).length : 0;
   const unk = eventUnknowns(ev.id), ro = roundOrder(ev);
   // a redraw (sync) keeps what's typed into the ❓ unknown boxes, and the keyboard
@@ -1360,7 +1467,8 @@ function renderEvent(main) {
       <div id="unkl" ${view.unk ? "" : "hidden"} class="section" style="margin-top:0;margin-bottom:12px"></div>` : ""}
     <div class="row" style="margin-bottom:10px"><button id="snd" style="flex:1">📤 Send${toSend ? ` · ${toSend}` : ""}</button>
       <button id="wwt" style="flex:1">📋 Who was there · ${there.length}</button></div>
-    <div class="row" style="margin-bottom:10px"><button id="rls" style="flex:1">🎭 Roles${LIB && rolesMissing(ev).length ? " · still needed" : ""}</button></div>
+    <div class="row" style="margin-bottom:10px"><button id="srt" style="flex:1">🗂 Sort${unsorted ? ` · ${unsorted}` : " ✓"}</button>
+      <button id="rls" style="flex:1">🎭 Roles${LIB && rolesMissing(ev).length ? " *" : " ✓"}</button></div>
     <div id="wwl" hidden class="section"><div class="chips">${there.map(id => `<button data-wp="${esc(id)}">${esc(personName(id))}${onClip.has(id) ? "" : " · 📱"}</button>`).join("")
       || `<span class="muted">Nobody yet</span>`}</div>
       <div class="muted" style="font-size:12px">📱 = there, not on a clip. Add someone: 👥 People → them → “Was at”.</div></div>
@@ -1410,6 +1518,7 @@ function renderEvent(main) {
   }
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
+  $("#srt").onclick = () => go({ name: "sort", e: ev.id });
   $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
   main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
 }
@@ -1432,7 +1541,7 @@ async function renderClip(main, bar) {
         <span class="muted" id="fpos"></span><button id="fdl" title="Download (watermarked)">⬇</button><button id="fdel" title="Delete — to the pCloud Trash">🗑</button>
         <button id="fnext" title="Next clip">⏭</button><button id="fsync"></button><button id="fmin"></button></div>`;
     document.body.prepend(stage);
-    $("#fback").onclick = () => go({ name: "event", e: view.e, round: view.round });
+    $("#fback").onclick = () => go(view.back || { name: "event", e: view.e, round: view.round });   // 🗂 back to Sort when it came from there
     $("#fnext").onclick = () => step(1);
     $("#fdl").onclick = () => download(f);
     $("#fq").onclick = e => { e.stopPropagation(); qMenu(); };
@@ -1938,7 +2047,7 @@ function newPerson(text) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(view.name === "clip" || view.name === "send" || view.name === "roles" ? { name: "event", e: view.e, round: view.round }
+$("#back").onclick = () => go(view.name === "clip" || view.name === "send" || view.name === "roles" || view.name === "sort" ? { name: "event", e: view.e, round: view.round }
   : view.name === "sendp" ? { name: "send", e: view.e }
   : view.name === "who" ? (view.back || { name: "people" })
   : view.name === "notes" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
