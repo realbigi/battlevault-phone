@@ -5,7 +5,9 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.content.pm.PackageManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -208,12 +210,32 @@ public class MainActivity extends Activity {
             return t == null ? "" : t;
         }
 
+        /** 🔔 DAN-325: where the background check reads notify.json — the page's own pCloud sign-in. */
+        @JavascriptInterface
+        public int notifySetup(String host, String key, String token, String folder) {
+            if (!allowed("https://" + host + "/")) return 0;
+            Notify.setup(MainActivity.this, host, "auth".equals(key) ? "auth" : "access_token", token, folder);
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED
+                    && !Notify.prefs(MainActivity.this).getBoolean("asked", false)) {
+                Notify.prefs(MainActivity.this).edit().putBoolean("asked", true).apply();   // ask once; Android settings after that
+                runOnUiThread(() -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 325));
+            }
+            return 1;
+        }
+
+        /** 🔔 Check notify.json right now (for trying it out). */
+        @JavascriptInterface
+        public void notifyNow() {
+            pool.submit(() -> { try { Notify.check(MainActivity.this); } catch (Exception ignored) { } });
+        }
+
         @JavascriptInterface
         public void upload(String id, String url, String filename, String text) { send(id, url, filename, text); }
     }
 
     /** Only pCloud, only https — the page can't use the app to reach anything else. */
-    private static boolean allowed(String url) {
+    static boolean allowed(String url) {
         try {
             URL u = new URL(url);
             String h = u.getHost().toLowerCase();

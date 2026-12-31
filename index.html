@@ -313,6 +313,17 @@ async function askFresh() {
     { filename: name, text: JSON.stringify({ device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: [], refresh: true }) });
 }
 const snapTime = () => snap?.at ? new Date(snap.at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "?";
+// 🔔 DAN-325: the app checks notify.json (next to the snapshot) in the background
+// and shows a notification per new item — watermarks done, new footage placed,
+// screenshots to name, token warnings, phone edits applied / failed. It reads
+// with this page's own pCloud sign-in; tell it again whenever that changes.
+function notifyLink() {
+  if (!NATIVE?.notifySetup || !cfg.token || !cfg.folder) return;   // older apps: no notifications
+  let k = 0;                                                       // a fingerprint, not a second copy of the key
+  for (const c of [cfg.host, cfg.tkind, cfg.token, cfg.folder].join("|")) k = (k * 31 + c.charCodeAt(0)) | 0;
+  if (LS("notifyk") === k) return;
+  if (NATIVE.notifySetup(cfg.host, cfg.tkind === "auth" ? "auth" : "access_token", cfg.token, cfg.folder)) SS("notifyk", k);
+}
 async function sync(quiet) {
   if (!cfg.token) return render();
   $("#sync").disabled = true;
@@ -336,6 +347,7 @@ async function sync(quiet) {
       await pull();
       loadError = "";
     }
+    notifyLink();
   } catch (e) {
     loadError = navigator.onLine ? `${e.message} (folder ${cfg.folder})` : "";
     if (!quiet) toast(navigator.onLine ? "Sync: " + e.message : "Offline — edits stay on the phone");
