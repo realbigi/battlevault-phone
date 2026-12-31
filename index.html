@@ -1477,6 +1477,17 @@ function eventUnknowns(eid) {
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
+// ── 💧 Watermark from the phone (DAN-340): the phone asks, the laptop renders ──
+const wmAsked = f => sent.concat(queue).some(o => (o.op === "watermark" && (o.file_ids ? o.file_ids.includes(f.id) : o.event_id === f.e && !f.wm))
+  || (o.op === "rewatermark" && (o.file_ids || []).includes(f.id)));
+function wmState(f) {
+  if (f.nw && !f.wm) return { k: "off", t: "🚫 Not watermarked (a no-watermark category, or the event has watermarks off)" };
+  if (f.wq === "processing") return { k: "busy", t: "💧 Rendering on the laptop now…" };
+  if (f.wq === "queued") return { k: "busy", t: "💧 Waiting for the laptop to render" };
+  if (wmAsked(f)) return { k: "busy", t: "💧 Asked — the laptop renders it" + (laptopOn() ? "" : " once it's on") };
+  if (f.wq === "error") return { k: "err", t: "⚠ The last render failed — try again" };
+  return f.wm ? { k: "done", t: "💧 Watermarked" + (f.ng ? " (no grade)" : "") } : { k: "none", t: "Not watermarked yet" };
+}
 function renderEvent(main) {
   const ev = snap.events.find(e => e.id === view.e);
   $("#title").textContent = ev.short || ev.name;
@@ -1489,6 +1500,8 @@ function renderEvent(main) {
   const who = whoOf(ev.id), onClip = new Set(snap.files.filter(f => f.e === ev.id).flatMap(f => (f.people || []).map(realId)));
   const there = [...new Set([...who.keys(), ...onClip])].filter(id => people().some(p => p.id === id));
   const unsorted = liveFiles().filter(f => f.e === ev.id && !isSortedClip(clip(f.id))).length;
+  const wmAll = liveFiles().filter(f => f.e === ev.id).map(f => wmState(f));
+  const wmTodo = wmAll.filter(w => w.k === "none" || w.k === "err").length, wmBusy = wmAll.filter(w => w.k === "busy").length;
   const toSend = LIB ? sendGroups(ev.id).filter(g => (g.reach || !g.d.via) && groupState(g).k <= 1).length : 0;
   const unk = eventUnknowns(ev.id), ro = roundOrder(ev);
   // a redraw (sync) keeps what's typed into the ❓ unknown boxes, and the keyboard
@@ -1506,6 +1519,8 @@ function renderEvent(main) {
       <button id="wwt" style="flex:1">📋 Who was there · ${there.length}</button></div>
     <div class="row" style="margin-bottom:10px"><button id="srt" style="flex:1">🗂 Sort${unsorted ? ` · ${unsorted}` : " ✓"}</button>
       <button id="rls" style="flex:1">🎭 Roles${LIB && rolesMissing(ev).length ? " *" : " ✓"}</button></div>
+    <button id="wmk" style="width:100%;margin-bottom:10px" ${wmTodo ? "" : "disabled"}>💧 ${wmTodo ? `Watermark · ${wmTodo}` : wmBusy ? "Watermarking" : "Watermarked ✓"}${
+      wmBusy ? ` · ⏳ ${wmBusy} on the laptop` : ""}</button>
     <div id="wwl" hidden class="section"><div class="chips">${there.map(id => `<button data-wp="${esc(id)}">${esc(personName(id))}${onClip.has(id) ? "" : " · 📱"}</button>`).join("")
       || `<span class="muted">Nobody yet</span>`}</div>
       <div class="muted" style="font-size:12px">📱 = there, not on a clip. Add someone: 👥 People → them → “Was at”.</div></div>
@@ -1556,6 +1571,11 @@ function renderEvent(main) {
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
   $("#srt").onclick = () => go({ name: "sort", e: ev.id });
+  $("#wmk").onclick = () => {
+    if (!confirm(`Watermark ${wmTodo} clip${wmTodo === 1 ? "" : "s"} of ${ev.short || ev.name}? The laptop renders them${laptopOn() ? "" : " once it's on"}.`)) return;
+    edit({ op: "watermark", event_id: ev.id });
+    toast("💧 Asked — the laptop renders them"); render();
+  };
   $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
   main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
 }
@@ -1645,7 +1665,11 @@ async function renderClip(main, bar) {
     </div>
     <div class="section"><div class="lbl">Round</div>
       <div class="chips">${rounds.map((r, k) => `<button data-rd="${k}" class="${here(r) ? "on" : ""}">${esc([r.cat, r.round].filter(Boolean).join(" / "))}</button>`).join("")}</div>
-    </div>`;
+    </div>
+    ${(w => `<div class="section"><div class="lbl">Watermark</div>
+      <div class="${w.k === "err" ? "err" : "muted"}" style="font-size:13px;margin-bottom:6px">${esc(w.t)}</div>
+      <div class="chips">${w.k === "busy" ? "" : f.wm ? `<button data-wm="redo">↻ Redo</button>
+        <button data-wm="${f.ng ? "grade" : "raw"}">↻ Redo ${f.ng ? "with" : "without"} grade</button>` : `<button data-wm="new">💧 Watermark this clip</button>`}</div></div>`)(wmState(f))}`;
   bar.hidden = false;
   bar.innerHTML = `<button id="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button>
     <button id="save" class="accent" ${view.pick.length && changed ? "" : "disabled"}>✓ Save name</button>
@@ -1696,6 +1720,12 @@ async function renderClip(main, bar) {
     edit({ op: "person", temp_id, placeholder: true });
     enterPick(temp_id, false);
   };
+  main.querySelectorAll("[data-wm]").forEach(b => b.onclick = () => {
+    const k = b.dataset.wm;
+    if (k === "new") edit({ op: "watermark", event_id: f.e, file_ids: [f.id] });
+    else edit({ op: "rewatermark", file_ids: [f.id], ...(k === "raw" ? { no_grade: true } : k === "grade" ? { no_grade: false } : {}) });
+    toast("💧 Asked — the laptop renders it" + (laptopOn() ? "" : " once it's on")); render();
+  });
   main.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
     const r = +b.dataset.r; edit({ op: "rate", file_id: f.id, rating: f.rating === r ? null : r }); render();
   });
