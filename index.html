@@ -628,10 +628,11 @@ function renderHerePick(main) {
 // the laptop at the next sync. Same name already there → you say whether it's
 // the same person (then the Instagram goes onto them) or someone new.
 function renderNewPerson(main) {
-  $("#title").textContent = "New person";
+  $("#title").textContent = view.ig ? "📲 From Instagram" : "New person";
   main.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
-      <input id="pn" placeholder="Name" autocomplete="off" enterkeyhint="next">
-      <input id="pi" placeholder="Instagram (optional)" autocomplete="off" autocapitalize="none" enterkeyhint="done">
+      <input id="pn" placeholder="${view.ig ? "Name (empty = @" + esc(view.ig) + ")" : "Name"}" autocomplete="off" enterkeyhint="next">
+      <input id="pi" placeholder="Instagram (optional)" autocomplete="off" autocapitalize="none" enterkeyhint="done" value="${esc(view.ig || "")}">
+      <div id="pmatch"></div>
       <div id="pdup"></div>
       <input id="prn" placeholder="Real name (optional)" autocomplete="off" enterkeyhint="done">
       <textarea id="pnt" placeholder="Notes (optional) — where you met, what they dance…"></textarea>
@@ -643,41 +644,65 @@ function renderNewPerson(main) {
   const n = $("#pn"), ig = $("#pi"), dup = $("#pdup"), go_ = $("#pgo");
   let same = null;   // id of the existing person picked as "same", or "new"
   const clean = v => v.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
+  // DAN-324: the Instagram decides first — whoever already has it IS that person
+  // (no second "funky.mouse"); an empty name then means "that handle".
+  const known = () => {
+    const h = clean(ig.value).toLowerCase(), t = n.value.trim().toLowerCase();
+    const p = h ? people().find(p => (p.ig || "").toLowerCase() === h) : null;
+    return p && (!t || t === p.name.toLowerCase()) ? p : null;
+  };
+  const nameOf = () => n.value.trim() || clean(ig.value);
   const check = () => {
-    const t = n.value.trim().toLowerCase();
+    const k = known();
+    $("#pmatch").innerHTML = k ? `<div class="pill" style="display:inline-block">✓ ${esc(k.name)} already has @${esc(k.ig)}</div>` : "";
+    const t = k ? "" : nameOf().toLowerCase();
     const hits = t ? people().filter(p => p.name.toLowerCase() === t) : [];
-    if (!hits.length) same = null;
+    if (k) same = k.id; else if (!hits.length || same === (known.last || null)) same = null;
+    known.last = k ? k.id : null;
     dup.innerHTML = hits.length ? `<div class="muted" style="margin-bottom:6px">“${esc(n.value.trim())}” is already in BattleVault — same person?</div>
       <div class="chips">${hits.map(p => `<button data-same="${p.id}" class="${same === p.id ? "on" : ""}">same as ${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</button>`).join("")}
       <button data-same="new" class="${same === "new" ? "on" : ""}">no — new person</button></div>` : "";
     dup.querySelectorAll("[data-same]").forEach(b => b.onclick = () => { same = b.dataset.same; check(); });
-    go_.disabled = !t || (hits.length && !same);
-    go_.textContent = same && same !== "new" ? (clean(ig.value) ? "✓ Save Instagram" : "✓ Nothing to add") : "＋ Add person";
+    go_.disabled = !k && (!t || (hits.length && !same));
+    go_.textContent = k ? ($("#pev").value ? "✓ Was at " + evName($("#pev").value) : "✓ Already there")
+      : same && same !== "new" ? (clean(ig.value) ? "✓ Save Instagram" : "✓ Nothing to add") : "＋ Add person";
   };
   const save = () => {
     if (go_.disabled) return;
-    const name = n.value.trim(), handle = clean(ig.value), rn = $("#prn").value.trim(), nt = $("#pnt").value.trim(), eid = $("#pev").value;
+    const k = known(), name = k ? k.name : nameOf(), handle = clean(ig.value), rn = $("#prn").value.trim(), nt = $("#pnt").value.trim(), eid = $("#pev").value;
     let pid;
     if (same && same !== "new") {
       pid = same;
-      if (handle) edit({ op: "ig", person: same, ig: handle });
+      if (handle && !k) edit({ op: "ig", person: same, ig: handle });
       addDetails(people().find(p => p.id === same) || { id: same }, rn, nt);
     } else {
       pid = "new_" + Math.random().toString(36).slice(2, 10);
       edit({ op: "person", temp_id: pid, name, ig: handle, real_name: rn, notes: nt, force_new: same === "new" });
     }
     if (eid) edit({ op: "attend", person: pid, event_id: eid, note: WAS_AT });
-    toast(name + " added ✓" + (eid ? " — was at " + evName(eid) : ""));
+    toast(name + (k ? " ✓" : " added ✓") + (eid ? " — was at " + evName(eid) : ""));
     $("#pdone").insertAdjacentHTML("afterbegin", `<span class="pill">✓ ${esc(name)}${handle ? " @" + esc(handle) : ""}</span>`);
-    n.value = ""; ig.value = ""; $("#prn").value = ""; $("#pnt").value = ""; same = null; check(); n.focus();
+    n.value = ""; ig.value = ""; $("#prn").value = ""; $("#pnt").value = ""; same = null; view.ig = ""; check(); n.focus();
   };
-  n.oninput = check; ig.oninput = check;
+  n.oninput = check; ig.oninput = check; $("#pev").onchange = check;
   n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); ig.focus(); } };
   ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   $("#prn").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   go_.onclick = save;
+  check();
   n.focus();
 }
+
+// ── 📲 Share from Instagram (DAN-324) ──
+// Instagram → a profile → ⋯ → Share → BattleVault: the app hands the shared
+// text here; the exact handle comes out of the link and ＋ New person opens
+// with it filled in (who already has it is recognised), "was at" = the 📍 event.
+function openShare(text) {
+  const h = LIB?.sharedHandle ? LIB.sharedHandle(text) : "";
+  if (!h) { toast("📲 That isn't an Instagram profile — open the profile, ⋯ → Share this profile → BattleVault"); return; }
+  go({ name: "person", ig: h });
+}
+window.__bvShare = text => libReady.then(() => openShare(text));
 
 // ── 📸 New screenshots (DAN-283) ──
 // Screenshot of a dancer's Instagram → the laptop reads the handle; here: name
@@ -2099,6 +2124,8 @@ addEventListener("online", () => NATIVE && sync(true));
   await loadCached();
   render();
   if (NATIVE && cfg.token && navigator.onLine) sync(true);
+  const shared = NATIVE?.takeShare ? NATIVE.takeShare() : "";   // older apps have no share (DAN-324)
+  if (shared) window.__bvShare(shared);
 })();
 </script>
 </body>

@@ -59,6 +59,8 @@ public class MainActivity extends Activity {
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCb;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    /** Text shared to the app (DAN-324), until the page takes it. */
+    private volatile String pendingShare;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -112,6 +114,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        keepShare(getIntent());
         if (saved != null) web.restoreState(saved);
         else web.loadUrl(urlFor(getIntent()));
         checkForUpdate();
@@ -121,7 +124,21 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (keepShare(intent)) {                 // page already open: hand it over now
+            web.evaluateJavascript("(function(){if(window.__bvShare){var t=BVNative.takeShare();if(t)window.__bvShare(t)}})()", null);
+            return;
+        }
         if (intent.getData() != null) web.loadUrl(urlFor(intent));
+    }
+
+    /** "Share → BattleVault" (DAN-324): keep the shared text for the page; the page asks with takeShare(). */
+    private boolean keepShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return false;
+        CharSequence t = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (t == null || t.length() == 0) return false;
+        pendingShare = t.toString();
+        intent.setAction(Intent.ACTION_MAIN);    // a later restart doesn't share it again
+        return true;
     }
 
     /** battlevault://pair?cid=…&folder=…&access_token=…&hostname=… → the page's own setup link. */
@@ -182,6 +199,14 @@ public class MainActivity extends Activity {
         /** The page checks for this: this app serves <page>/__bvstream (DAN-330). */
         @JavascriptInterface
         public int streamProxy() { return 1; }
+
+        /** The shared text once, then "" — on start-up and when a share arrives (DAN-324). */
+        @JavascriptInterface
+        public String takeShare() {
+            String t = pendingShare;
+            pendingShare = null;
+            return t == null ? "" : t;
+        }
 
         @JavascriptInterface
         public void upload(String id, String url, String filename, String text) { send(id, url, filename, text); }

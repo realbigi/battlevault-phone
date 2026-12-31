@@ -32,6 +32,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="battlevault" android:host="pair" />
             </intent-filter>
+
+            <!-- DAN-324: Instagram → profile → Share → BattleVault: the shared
+                 link becomes a person with that exact handle -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
