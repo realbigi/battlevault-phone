@@ -65,6 +65,14 @@
                overflow:hidden; color:var(--text3); font-size:13px; }
   .shot .pic img { width:100%; max-height:42vh; object-fit:cover; object-position:top; display:block; }
   .shot .pic.big img { max-height:none; object-fit:contain; }
+  textarea { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
+             padding:10px 12px; width:100%; min-height:64px; resize:vertical; }
+  .laptop { font-size:12px; margin-bottom:8px; padding:6px 10px; border-radius:10px; background:var(--card); border:1px solid var(--line); }
+  .laptop.off { border-color:var(--amber); color:var(--amber); }
+  .err { font-size:13px; color:var(--amber); margin:6px 0; }
+  .dm { white-space:pre-wrap; font-size:13px; background:var(--card); border:1px solid var(--line); border-radius:10px;
+        padding:10px; max-height:34vh; overflow-y:auto; color:var(--text2); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   select { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
            padding:10px 12px; width:100%; }
 
@@ -116,7 +124,7 @@
 </style>
 </head>
 <body>
-<header><button id="back" hidden>‹</button><h1 id="title">BattleVault</h1><button id="sync">⟳</button></header>
+<header><button id="back" hidden>‹</button><h1 id="title">BattleVault</h1><button id="note" title="📝 To improve — a note about BattleVault itself">📝</button><button id="sync">⟳</button></header>
 <main id="main"></main>
 <div id="bar" class="bar" hidden></div>
 <script>
@@ -133,6 +141,9 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 let cfg = LS("cfg") || {};            // { cid, folder, token, host }
+// DAN-329: BattleVault moves /Dancebigi to /04_Dancebigi/04_Apps. Until (and after)
+// that move the phone finds its folder at either place: new first, then old.
+const PHONE_FOLDERS = ["/04_Dancebigi/04_Apps/BattleVault/phone", "/Dancebigi/BattleVault/phone"];
 
 // ── Inside the Android app: pCloud requests go through the app ──
 // pCloud refuses file links to websites ("Invalid link referer"); the app sends
@@ -157,6 +168,13 @@ let view = { name: "events" };
 let filter = LS("filter") || "todo";
 let focusMin = LS("min") || false;     // focus view with the edit panel hidden
 
+// The laptop's own Send / clip rules (src/dmMessage.js, fileState.js, sendState.js),
+// copied into lib/ by tools/phone_lib.mjs — one implementation, DAN-334.
+let LIB = null;
+const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileState.js"), import("./lib/sendState.js")])
+  .then(([dm, fs, ss]) => { LIB = { ...dm, ...fs, ...ss }; if (["send", "sendp"].includes(view.name)) render(); })
+  .catch(e => console.warn("lib", e));
+
 function toast(t) {
   const d = document.createElement("div"); d.className = "toast"; d.textContent = t;
   document.body.appendChild(d); setTimeout(() => d.remove(), 2600);
@@ -179,7 +197,7 @@ function toast(t) {
   }
   if (q.get("cid")) { cfg.cid = q.get("cid"); cfg.folder = q.get("folder") || cfg.folder; }
   // 13 Dec 2026: the phone folder moved to Dancebigi — follow it
-  if (!cfg.folder || /^\/?01_Private\/BattleVault\/phone\/?$/i.test(cfg.folder)) cfg.folder = "/Dancebigi/BattleVault/phone";
+  if (!cfg.folder || /^\/?01_Private\/BattleVault\/phone\/?$/i.test(cfg.folder)) cfg.folder = PHONE_FOLDERS[0];
   const h = new URLSearchParams(location.hash.slice(1));
   if (h.get("access_token")) {
     cfg.token = h.get("access_token"); cfg.tkind = "oauth";
@@ -212,7 +230,7 @@ async function api(method, params = {}, upload) {
   }
   if (j.result !== 0) {
     if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
-    throw new Error(j.error || "pCloud error " + j.result);
+    throw Object.assign(new Error(j.error || "pCloud error " + j.result), { code: j.result });
   }
   return j;
 }
@@ -243,12 +261,25 @@ async function readText(path) {
   if (txt.length < 400 && /"result":\s*[1-9]/.test(txt)) {
     const j = JSON.parse(txt);
     if ([1000, 2000, 2094, 2095].includes(j.result)) { cfg.token = null; SS("cfg", cfg); }
-    throw new Error(j.error || "pCloud error " + j.result);
+    throw Object.assign(new Error(j.error || "pCloud error " + j.result), { code: j.result });
   }
   return txt;
 }
+// not found at the saved folder → try the other known phone folder and keep the one that works
+async function readSnapshot() {
+  try { return await readText(cfg.folder + "/snapshot.json"); }
+  catch (e) {
+    if (![2002, 2005, 2009, 2055].includes(e.code)) throw e;
+    for (const f of PHONE_FOLDERS) {
+      if (f === cfg.folder) continue;
+      try { const t = await readText(f + "/snapshot.json"); cfg.folder = f; SS("cfg", cfg); return t; }
+      catch (e2) { if (![2002, 2005, 2009, 2055].includes(e2.code)) throw e2; }
+    }
+    throw e;
+  }
+}
 async function pull() {
-  const txt = await readText(cfg.folder + "/snapshot.json");
+  const txt = await readSnapshot();
   snap = JSON.parse(txt);
   const c = await caches.open("bv-data");
   await c.put("snapshot", new Response(txt, { headers: { "content-type": "application/json" } }));
@@ -304,7 +335,7 @@ async function sync(quiet) {
   }
   $("#sync").disabled = false;
   // never redraw under the user's fingers (search box, picked names) unless the data changed
-  if (!["clip", "person", "shot", "people", "who"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
+  if (!["clip", "person", "shot", "people", "who", "notes", "sendp"].includes(view.name) || snap?.at !== before) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -319,7 +350,10 @@ function edit(op) {
 }
 function people() {
   const mine = sent.concat(queue);
-  const extra = mine.filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id, name: o.name, ig: o.ig || "", pending: true }));
+  const extra = mine.filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id, name: o.name, ig: o.ig || "",
+    rn: o.real_name || "", nt: o.notes || "", pending: true }));
+  const info = {};                  // 📝 real name / notes not in the laptop's copy yet (DAN-333)
+  for (const o of mine) if (o.op === "person_info") info[snap?.idmap?.[o.person] || o.person] = o;
   // ✎ renames / merges not in the laptop's copy yet (DAN-307)
   // keyed by who was renamed (a phone-made person by the laptop's id once it has one) —
   // never through a merge, or the merged-into person would take the old name
@@ -330,7 +364,8 @@ function people() {
     if (o.op === "merge") { gone.add(o.person); delete ren[k]; }
   }
   return (snap?.people || []).concat(extra).filter(p => !gone.has(p.id) && realId(p.id) === p.id).map(p => {
-    const r = ren[p.id];
+    const r = ren[p.id], inf = info[p.id];
+    if (inf) p = { ...p, ...(inf.real_name != null ? { rn: inf.real_name } : {}), ...(inf.notes != null ? { nt: inf.notes } : {}) };
     return r ? { ...p, name: r.name, ig: p.ig || r.ig || "", ph: 0 } : p;
   });
 }
@@ -442,27 +477,37 @@ function render() {
   if (view.name === "who") return renderWho(main);
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
+  if (view.name === "send") return renderSend(main);
+  if (view.name === "sendp") return renderSendPerson(main, bar);
+  if (view.name === "notes") return renderNotes(main);
 }
 
+// 🗑 deleted on the phone: gone from every list at once; the laptop does the real delete (DAN-336)
+const goneIds = () => new Set(sent.concat(queue).filter(o => o.op === "delete_file").map(o => o.file_id));
+const liveFiles = () => { const g = goneIds(); return snap.files.filter(f => !g.has(f.id)); };
 function evStats(eid) {
-  const fs = snap.files.filter(f => f.e === eid).map(f => clip(f.id));
+  const fs = liveFiles().filter(f => f.e === eid).map(f => clip(f.id));
   return { total: fs.length, unnamed: fs.filter(f => !f.people.length).length, unrated: fs.filter(f => !f.rating).length };
 }
 
 function renderEvents(main) {
   $("#title").textContent = "BattleVault";
-  const evs = snap.events.filter(e => snap.files.some(f => f.e === e.id));
+  const lf = liveFiles();
+  const evs = snap.events.filter(e => lf.some(f => f.e === e.id) || (snap.send || []).some(f => f.e === e.id));
   const active = evs.filter(e => !e.backlog), backlog = evs.filter(e => e.backlog);
   const row = e => { const s = evStats(e.id);
     return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
       <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
-  main.innerHTML = `<div class="muted" style="margin-bottom:8px;font-size:12px">Data from the laptop: ${esc(snapTime())} · tap ⟳ for the newest</div>
+  const openNotes = notesList().filter(n => !n.done).length;
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    ${(snap.notices || []).map(n => `<div class="here warn">🔑 <b>${esc(n.text)}</b>
+      <ol style="margin:6px 0 0 18px;padding:0;font-size:13px">${n.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></div>`).join("")}
     ${hereCard()}
     ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
-    <button id="np" style="width:100%;margin-bottom:12px">＋ New person</button>
-    <div class="row" style="margin-bottom:12px"><button id="np" style="flex:1">＋ New person</button>
+    <div class="row" style="margin-bottom:8px"><button id="np" style="flex:1">＋ New person</button>
       <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
+    <button id="nts" style="width:100%;margin-bottom:12px">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="list">${active.map(row).join("")}</div>
@@ -471,6 +516,7 @@ function renderEvents(main) {
   $("#np").onclick = () => go({ name: "person" });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
   $("#ppl").onclick = () => go({ name: "people" });
+  $("#nts").onclick = () => go({ name: "notes", back: { name: "events" } });
   wireHereCard();
 }
 
@@ -571,8 +617,12 @@ function renderNewPerson(main) {
       <input id="pn" placeholder="Name" autocomplete="off" enterkeyhint="next">
       <input id="pi" placeholder="Instagram (optional)" autocomplete="off" autocapitalize="none" enterkeyhint="done">
       <div id="pdup"></div>
+      <input id="prn" placeholder="Real name (optional)" autocomplete="off" enterkeyhint="done">
+      <textarea id="pnt" placeholder="Notes (optional) — where you met, what they dance…"></textarea>
+      <select id="pev">${eventOptions(hereNow()?.event_id || "", "— was at an event? (optional) —")}</select>
       <button class="accent" id="pgo" disabled>＋ Add person</button>
-      <div class="muted" style="font-size:12px">Goes to BattleVault on the laptop with the next sync.</div>
+      <div class="muted" style="font-size:12px">Goes to BattleVault on the laptop with the next sync. “Was at” puts them in that
+        event's 📋 Who was there — also when you didn't film them.</div>
       <div id="pdone" class="chips"></div></div>`;
   const n = $("#pn"), ig = $("#pi"), dup = $("#pdup"), go_ = $("#pgo");
   let same = null;   // id of the existing person picked as "same", or "new"
@@ -590,20 +640,25 @@ function renderNewPerson(main) {
   };
   const save = () => {
     if (go_.disabled) return;
-    const name = n.value.trim(), handle = clean(ig.value);
+    const name = n.value.trim(), handle = clean(ig.value), rn = $("#prn").value.trim(), nt = $("#pnt").value.trim(), eid = $("#pev").value;
+    let pid;
     if (same && same !== "new") {
+      pid = same;
       if (handle) edit({ op: "ig", person: same, ig: handle });
+      addDetails(people().find(p => p.id === same) || { id: same }, rn, nt);
     } else {
-      const temp_id = "new_" + Math.random().toString(36).slice(2, 10);
-      edit({ op: "person", temp_id, name, ig: handle, force_new: same === "new" });
+      pid = "new_" + Math.random().toString(36).slice(2, 10);
+      edit({ op: "person", temp_id: pid, name, ig: handle, real_name: rn, notes: nt, force_new: same === "new" });
     }
-    toast(name + " added ✓");
+    if (eid) edit({ op: "attend", person: pid, event_id: eid, note: WAS_AT });
+    toast(name + " added ✓" + (eid ? " — was at " + evName(eid) : ""));
     $("#pdone").insertAdjacentHTML("afterbegin", `<span class="pill">✓ ${esc(name)}${handle ? " @" + esc(handle) : ""}</span>`);
-    n.value = ""; ig.value = ""; same = null; check(); n.focus();
+    n.value = ""; ig.value = ""; $("#prn").value = ""; $("#pnt").value = ""; same = null; check(); n.focus();
   };
   n.oninput = check; ig.oninput = check;
   n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); ig.focus(); } };
   ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
+  $("#prn").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   go_.onclick = save;
   n.focus();
 }
@@ -614,7 +669,7 @@ function renderNewPerson(main) {
 // the event, and the screenshot goes into the event's screenshots/ folder.
 const cleanIg = v => (v || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "").toLowerCase();
 function shotsLeft() {
-  const done = new Set(sent.concat(queue).filter(o => o.op === "shot_used").map(o => o.shot));
+  const done = new Set(sent.concat(queue).filter(o => o.op === "shot_used" || o.op === "shot_delete").map(o => o.shot));
   return (snap?.shots || []).filter(s => !done.has(s.id));
 }
 const shotUrls = {};
@@ -648,16 +703,21 @@ function renderShot(main, bar) {
       <div id="smatch"></div>
       <input id="sn" placeholder="Name" autocomplete="off" enterkeyhint="done" value="${esc(view.nm || "")}">
       <div id="sdup"></div>
+      <details id="smore" ${view.rn || view.nt ? "open" : ""}><summary class="muted">＋ Real name / notes</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        <input id="srn" placeholder="Real name" autocomplete="off" enterkeyhint="done" value="${esc(view.rn || "")}">
+        <textarea id="snt" placeholder="Notes">${esc(view.nt || "")}</textarea></div></details>
       <select id="sev">${ev0 ? "" : `<option value="">— which event? —</option>`}${opts.map(e =>
         `<option value="${esc(e.id)}" ${e.id === ev0 ? "selected" : ""}>${esc(e.name)}${e.date ? " · " + esc(e.date) : ""}</option>`).join("")}</select>
       <div class="muted" style="font-size:12px">Saves the person + Instagram, adds them to 📋 Who was there,
         and files the screenshot in the event's screenshots folder.</div></div>`;
   bar.hidden = false;
-  bar.innerHTML = `<button id="sskip">Not a person</button><button id="slater">Later ›</button>
+  bar.innerHTML = `<button id="sdel" title="Delete — to the pCloud Trash">🗑</button><button id="sskip">Not a person</button><button id="slater">Later ›</button>
     <button id="sgo" class="accent">✓ Save</button>`;
   const ig = $("#sig"), n = $("#sn"), sev = $("#sev"), go_ = $("#sgo");
   let same = view.same || null;
-  const keep = () => { view.ig = ig.value; view.nm = n.value; view.ev = sev.value; view.same = same; };
+  const keep = () => { view.ig = ig.value; view.nm = n.value; view.ev = sev.value; view.same = same;
+    view.rn = $("#srn").value; view.nt = $("#snt").value; };
   const who = () => {
     const handle = cleanIg(ig.value), nm = n.value.trim();
     const byIg = handle ? people().find(p => (p.ig || "").toLowerCase() === handle) : null;
@@ -679,7 +739,7 @@ function renderShot(main, bar) {
     keep();
   };
   const next = () => {
-    view.ig = view.nm = view.ev = view.same = undefined;
+    view.ig = view.nm = view.ev = view.same = view.rn = view.nt = undefined;
     const rest = shotsLeft();
     if (!rest.length) { toast("📸 All screenshots done ✓"); return go({ name: "events" }); }
     const k = Math.min(i, rest.length - 1);
@@ -688,11 +748,12 @@ function renderShot(main, bar) {
   const save = () => {
     check();
     if (go_.disabled) { (!sev.value ? sev : n).focus(); return; }
-    const w = who(), eid = sev.value;
+    const w = who(), eid = sev.value, rn = $("#srn").value.trim(), nt = $("#snt").value.trim();
     let pid = w.pid;
     if (!pid && same && same !== "new") { pid = same; if (w.handle) edit({ op: "ig", person: pid, ig: w.handle }); }
+    if (pid) addDetails(people().find(p => p.id === pid) || { id: pid }, rn, nt);
     if (!pid) { pid = "new_" + Math.random().toString(36).slice(2, 10);
-      edit({ op: "person", temp_id: pid, name: w.name, ig: w.handle, force_new: same === "new" }); }
+      edit({ op: "person", temp_id: pid, name: w.name, ig: w.handle, real_name: rn, notes: nt, force_new: same === "new" }); }
     edit({ op: "attend", person: pid, event_id: eid });
     edit({ op: "shot_used", shot: s.id, person: pid, event_id: eid });
     toast(`✓ ${w.name}${w.handle ? " @" + w.handle : ""} — was at ${evName(eid)}`);
@@ -704,6 +765,12 @@ function renderShot(main, bar) {
   go_.onclick = save;
   $("#slater").onclick = () => { const rest = shotsLeft(); go({ name: "shot", id: rest[(i + 1) % rest.length].id }); };
   $("#sskip").onclick = () => { edit({ op: "shot_used", shot: s.id, skip: true }); toast("Not a person — off the list"); next(); };
+  $("#sdel").onclick = () => {
+    if (!confirm("Delete this screenshot? It goes to the pCloud Trash (every copy).")) return;
+    edit({ op: "shot_delete", shot: s.id }); toast("🗑 Deleted" + (laptopOn() ? "" : " — the laptop does it once it's on")); next();
+  };
+  $("#srn").oninput = keep; $("#snt").oninput = keep;
+  $("#srn").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   $("#pic").onclick = () => $("#pic").classList.toggle("big");
   check();
   n.focus();
@@ -758,7 +825,17 @@ function renderWho(main) {
       <input id="wi" placeholder="Instagram (optional)" value="${esc(me.ig)}" autocomplete="off" autocapitalize="none" enterkeyhint="done" ${me.ig ? "disabled" : ""}>
       <button class="accent" id="wgo" disabled>✓ Save name</button>
       <div class="muted" style="font-size:12px">All ${cnt} clip${cnt === 1 ? "" : "s"} follow on the laptop at the next sync — file names too.
-        Already in BattleVault? Tap them under the name: merged, no duplicate left.</div></div>`;
+        Already in BattleVault? Tap them under the name: merged, no duplicate left.</div></div>
+    <div class="section"><div class="lbl">Details</div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <input id="wrn" placeholder="Real name" value="${esc(me.rn || "")}" autocomplete="off" enterkeyhint="done">
+        <textarea id="wnt" placeholder="Notes">${esc(me.nt || "")}</textarea>
+        <button id="wds" disabled>✓ Save details</button></div></div>
+    <div class="section"><div class="lbl">📋 Was at</div>
+      <div class="chips">${eventsOf(pid).map(e => `<span class="pill">${esc(e.short || e.name)}</span>`).join("") || `<span class="muted">No event yet</span>`}</div>
+      <div class="row"><select id="wev" style="flex:1">${eventOptions(hereNow()?.event_id || "", "— which event? —")}</select>
+        <button id="wat" disabled>＋ Was there</button></div>
+      <div class="muted" style="font-size:12px">Goes into that event's 📋 Who was there — also when you didn't film them.</div></div>`;
   const n = $("#wn"), ig = $("#wi"), same = $("#wsame"), btn = $("#wgo");
   const clean = v => v.trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
   const back = () => go(view.back || { name: "people" });
@@ -793,12 +870,250 @@ function renderWho(main) {
   n.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   ig.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); save(); } };
   btn.onclick = save;
+  const rn = $("#wrn"), nt = $("#wnt"), ds = $("#wds"), wev = $("#wev"), wat = $("#wat");
+  const dirty = () => ds.disabled = rn.value.trim() === (me.rn || "") && nt.value.trim() === (me.nt || "");
+  rn.oninput = dirty; nt.oninput = dirty;
+  const saveDetails = () => {
+    if (ds.disabled) return;
+    edit({ op: "person_info", person: pid, real_name: rn.value.trim(), notes: nt.value.trim() });
+    toast("Details saved ✓"); render();
+  };
+  ds.onclick = saveDetails;
+  rn.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); saveDetails(); } };
+  const there = () => wat.disabled = !wev.value || whoOf(wev.value).has(pid);
+  wev.onchange = there; there();
+  wat.onclick = () => {
+    edit({ op: "attend", person: pid, event_id: wev.value, note: WAS_AT });
+    toast(`✓ ${me.name} was at ${evName(wev.value)}`); render();
+  };
   check();
   n.focus();
 }
 
+// ── 💻 Is the laptop on? (it re-sends its copy at least every 30 min while on) ──
+// Links, deletes and every edit are done BY the laptop: the phone says when that waits.
+function laptopOn() { return !!snap?.at && Date.now() - new Date(snap.at) < 35 * 60e3; }
+function laptopLine() {
+  const age = snap?.at ? Math.round((Date.now() - new Date(snap.at)) / 60e3) : null;
+  const ago = age === null ? "?" : age < 2 ? "just now" : age < 90 ? `${age} min ago` : snapTime();
+  return laptopOn()
+    ? `<div class="laptop">💻 Laptop on · data from ${esc(ago)} · edits reach it within ~${snap.every || 15} s</div>`
+    : `<div class="laptop off">💻 Laptop off (last seen ${esc(ago)}) — your edits wait on pCloud; links, ✓ Sent and 🗑 happen once BattleVault runs again</div>`;
+}
+// what the laptop couldn't do (from its last batches) — newest first, only ones not dismissed
+function phoneErrors(match) {
+  const seen = LS("errseen") || "";
+  return (snap?.errors || []).filter(e => (e.at || "") > seen && (!match || match(e))).reverse();
+}
+function errorsLine() {
+  const es = phoneErrors();
+  if (!es.length) return "";
+  return `<div class="here warn" id="errs"><div style="margin-bottom:6px">⚠ The laptop couldn't do ${es.length} edit${es.length > 1 ? "s" : ""}:</div>
+    ${es.slice(0, 4).map(e => `<div class="muted" style="font-size:13px">${esc(e.op)}${e.person ? " · " + esc(personName(e.person)) : ""}: ${esc(e.error)}</div>`).join("")}
+    <button id="errok" style="margin-top:8px">OK</button></div>`;
+}
+document.addEventListener("click", e => {
+  if (e.target?.id !== "errok") return;
+  SS("errseen", (snap?.errors || []).reduce((m, x) => (x.at || "") > m ? x.at : m, LS("errseen") || ""));
+  render();
+});
+
+// ── copy + open Instagram (the app hands ig.me to Instagram) ──
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {}
+  const ta = document.createElement("textarea");
+  ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch {}
+  ta.remove();
+  return ok;
+}
+const igHandle = v => (v || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
+
+// ── 📝 To improve (DAN-335): notes about BattleVault itself, same list as the laptop's ──
+function notesList() {
+  const mine = sent.concat(queue);
+  const done = {};
+  for (const o of mine) if (o.op === "app_note_done") done[snap?.idmap?.[o.note] || o.note] = o.done;
+  const have = new Set((snap?.notes || []).map(n => n.id));
+  const fresh = mine.filter(o => o.op === "app_note" && !have.has(snap?.idmap?.[o.temp_id]))
+    .map(o => ({ id: o.temp_id, text: o.text, where: o.where, at: o.ts, done: false, pending: true }));
+  return fresh.reverse().concat(snap?.notes || [])
+    .map(n => n.id in done ? { ...n, done: done[n.id] } : n);
+}
+function renderNotes(main) {
+  $("#title").textContent = "📝 To improve";
+  const list = notesList(), open = list.filter(n => !n.done), closed = list.filter(n => n.done);
+  const row = n => `<div><div class="grow"><div style="${n.done ? "text-decoration:line-through;color:var(--text3)" : ""};white-space:pre-wrap">${esc(n.text)}</div>
+      <div class="muted">${esc((n.at || "").slice(0, 10))}${n.where ? " · " + esc(n.where) : ""}${n.ticket ? " · " + esc(n.ticket) : ""}${n.pending ? " · ⏳" : ""}</div></div>
+      <button data-nd="${esc(n.id)}" class="${n.done ? "on" : ""}">✓</button></div>`;
+  main.innerHTML = `<textarea id="ntx" placeholder="What annoys you / what should be better?" enterkeyhint="send"></textarea>
+    <button class="accent" id="nadd" style="width:100%;margin:8px 0 12px" disabled>＋ Add note</button>
+    <div class="list">${open.map(row).join("") || `<div class="muted">No open notes 🎉</div>`}</div>
+    ${closed.length ? `<div class="section"><div class="lbl">✓ Done (last 14 days)</div><div class="list">${closed.map(row).join("")}</div></div>` : ""}
+    <div class="muted" style="font-size:12px;margin-top:10px">Same list as 📝 on the laptop — it gets them at the next sync.</div>`;
+  const tx = $("#ntx"), add = $("#nadd");
+  const where = view.back && view.back.name !== "events" ? `📱 phone · ${view.back.name}` : "📱 phone";
+  tx.oninput = () => add.disabled = !tx.value.trim();
+  const save = () => {
+    if (!tx.value.trim()) return;
+    edit({ op: "app_note", temp_id: "note_" + Math.random().toString(36).slice(2, 10), text: tx.value.trim(), where });
+    toast("📝 Noted ✓"); tx.value = ""; render();
+  };
+  add.onclick = save;
+  tx.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } };
+  main.querySelectorAll("[data-nd]").forEach(b => b.onclick = () => {
+    const n = list.find(x => x.id === b.dataset.nd);
+    edit({ op: "app_note_done", note: n.id, done: !n.done });
+    render();
+  });
+  tx.focus();
+}
+
+// ── 📋 Who was there + "was at" (DAN-333) ──
+function whoOf(eid) {
+  const ev = snap.events.find(e => e.id === eid);
+  const ids = new Map((ev?.who || []).map(w => [realId(w.id), w.note]));
+  for (const o of sent.concat(queue)) if (o.op === "attend" && (realId(o.event_id) === eid || o.event_id === eid)) ids.set(realId(o.person), o.note || "📱 phone");
+  return ids;
+}
+function eventsOf(pid) {
+  return snap.events.filter(e => whoOf(e.id).has(pid));
+}
+function eventOptions(sel, blank) {
+  const h = hereNow();
+  const evs = snap.events.filter(e => !e.backlog || e.id === sel).slice(0, 40);
+  const opts = (h && !snap.events.some(e => e.id === h.event_id) ? [{ id: h.event_id, name: h.name, date: h.day }] : []).concat(evs);
+  return `<option value="">${esc(blank)}</option>` + opts.map(e =>
+    `<option value="${esc(e.id)}" ${e.id === sel ? "selected" : ""}>${esc(e.name)}${e.date ? " · " + esc(e.date) : ""}</option>`).join("");
+}
+const WAS_AT = "📱 was there (not filmed)";
+// existing person: an empty real name is filled, notes are added below — nothing is overwritten
+function addDetails(p, rn, nt) {
+  const up = {};
+  if (rn && !p.rn) up.real_name = rn;
+  if (nt && !(p.nt || "").includes(nt)) up.notes = ((p.nt ? p.nt + "\n" : "") + nt).trim();
+  if (Object.keys(up).length) edit({ op: "person_info", person: p.id, ...up });
+}
+
+// ── 📤 Send on the phone (DAN-334) ──
+// Same rules as the laptop's Send: one group link per person (the laptop makes it),
+// the DM from dmMessage.js, ✓ Sent per person, connectors carry the clips of
+// people they pass them on for.
+const sendFiles = eid => { const g = goneIds(); return (snap.send || []).filter(f => f.e === eid && !g.has(f.id)); };
+function sendGroups(eid) {
+  const ev = snap.events.find(e => e.id === eid);
+  const byId = new Map(people().map(p => [p.id, p]));
+  const map = new Map();
+  for (const f of sendFiles(eid)) for (const id of new Set(f.dancer_ids.map(realId))) {
+    if (!byId.has(id)) continue;                         // labels aren't people
+    if (!map.has(id)) map.set(id, []);
+    map.get(id).push(f);
+  }
+  const reach = d => !!(d.ig || d.wa) && !d.dmc;
+  const relay = new Map();                               // connector id → [group]
+  for (const [id, fs] of map) { const d = byId.get(id); if (d.via && !reach(d)) { if (!relay.has(d.via)) relay.set(d.via, []); relay.get(d.via).push({ d, files: fs }); } }
+  const ids = [...new Set([...map.keys(), ...[...relay.keys()].filter(i => byId.has(i))])];
+  return ids.map(id => ({ d: byId.get(id), files: map.get(id) || [], relays: relay.get(id) || [], reach: reach(byId.get(id)), ev }));
+}
+function sentFor(f, did, eid) {
+  if ((f.sent_to || []).includes(did)) return true;
+  const d = people().find(p => p.id === did);
+  return sent.concat(queue).some(o => o.op === "sent" && o.event_id === eid
+    && (realId(o.person) === did || (d?.via && realId(o.person) === d.via)));
+}
+function linkInfo(g) {
+  const gl = g.ev.links?.[g.d.id];
+  const asked = sent.concat(queue).filter(o => o.op === "group_link" && o.event_id === g.ev.id && realId(o.person) === g.d.id).pop();
+  // asked after the laptop's copy was made → still on its way
+  const waiting = !!asked && (!snap.at || asked.ts > new Date(snap.at).toISOString());
+  const covered = new Set(gl?.file_ids || []);
+  const stale = !!gl?.link && g.files.some(f => LIB?.isDeliverable(f, g.ev) && !covered.has(f.id));
+  return { link: gl?.link || null, stale, waiting };
+}
+const linksOf = g => { const l = linkInfo(g).link; return l ? [l] : g.files.map(f => f.share_link).filter(Boolean); };
+function groupState(g) {
+  const eid = g.ev.id;
+  const own = g.files.length ? g.files.every(f => sentFor(f, g.d.id, eid)) : null;
+  const rel = g.relays.every(r => r.files.every(f => sentFor(f, r.d.id, eid)));
+  if ((own ?? true) && rel && (g.files.length || g.relays.length)) return { k: 3, t: "✓ sent" };
+  if (!g.reach) return { k: 4, t: g.d.via ? "via " + personName(g.d.via) : "no contact" };
+  if (!g.files.every(f => LIB?.isDeliverable(f, g.ev))) return { k: 2, t: "waiting on watermarks" };
+  const li = linkInfo(g);
+  if (li.waiting) return { k: 1, t: "⏳ link asked" };
+  if (!linksOf(g).length || li.stale) return { k: 1, t: li.stale ? "link outdated" : "no link yet" };
+  return { k: 0, t: "ready" };
+}
+function renderSend(main) {
+  const ev = snap.events.find(e => e.id === view.e);
+  $("#title").textContent = "📤 " + (ev.short || ev.name);
+  if (!LIB) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
+  const gs = sendGroups(ev.id).filter(g => g.reach || !g.d.via).map(g => ({ g, s: groupState(g) }))
+    .sort((a, b) => a.s.k - b.s.k || a.g.d.name.localeCompare(b.g.d.name));
+  const n = gs.filter(x => x.s.k < 3 && x.s.k !== 4).length;
+  main.innerHTML = `${laptopLine()}<div class="muted" style="margin-bottom:8px">${n} to send · ${gs.filter(x => x.s.k === 3).length} sent</div>
+    <div class="list">${gs.map(({ g, s }) => `<div data-sp="${esc(g.d.id)}"><div class="grow"><div class="t">${esc(g.d.name)}</div>
+        <div class="muted">${g.d.ig ? "@" + esc(g.d.ig) + " · " : ""}${g.files.length} clip${g.files.length === 1 ? "" : "s"}${g.relays.length ? ` · + ${g.relays.length} passed on` : ""}</div></div>
+        <span class="pill ${s.k === 0 ? "" : s.k === 3 ? "" : "warn"}">${esc(s.t)}</span></div>`).join("") || `<div class="muted">Nobody on a clip yet</div>`}</div>`;
+  main.querySelectorAll("[data-sp]").forEach(d => d.onclick = () => go({ name: "sendp", e: ev.id, pid: d.dataset.sp }));
+}
+function renderSendPerson(main, bar) {
+  const ev = snap.events.find(e => e.id === view.e);
+  if (!LIB) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
+  const g = sendGroups(ev.id).find(x => x.d.id === realId(view.pid));
+  if (!g) return go({ name: "send", e: ev.id });
+  $("#title").textContent = "📤 " + g.d.name;
+  const li = linkInfo(g), st = groupState(g);
+  const relays = g.relays.map(r => ({ dancer: { id: r.d.id, name: r.d.name }, links: linksOf({ ...r, ev }) }));
+  const dm = LIB.buildDm({ event: ev, settings: snap.dm || {}, dancer: { id: g.d.id, name: g.d.name, ig: g.d.ig },
+                           files: g.files, link: li.link, relays });
+  const hasLinks = linksOf(g).length || relays.some(r => r.links.length);
+  // a link that came later answers an older "couldn't make the link"
+  const errs = li.link && !li.stale ? [] : phoneErrors(e => e.op === "group_link" && realId(e.person) === g.d.id && e.event_id === ev.id);
+  const needLink = [g, ...g.relays.map(r => ({ ...r, ev, relays: [] }))]
+    .filter(x => x.files.some(f => LIB.isDeliverable(f, ev)) && (!linkInfo(x).link || linkInfo(x).stale) && !linkInfo(x).waiting);
+  main.innerHTML = `${laptopOn() ? "" : laptopLine()}
+    <div class="muted" style="margin-bottom:6px">${g.d.ig ? "@" + esc(g.d.ig) : "no Instagram"}${g.d.rn ? " · " + esc(g.d.rn) : ""} · ${g.files.length} clip${g.files.length === 1 ? "" : "s"} · ${esc(st.t)}</div>
+    ${errs.length ? `<div class="err">⚠ ${esc(errs[0].error)}</div>` : ""}
+    <div class="section"><div class="lbl">Link${linksOf(g).length > 1 ? "s" : ""}</div>
+      ${linksOf(g).map(l => `<div style="word-break:break-all;font-size:13px">${esc(l)}</div>`).join("") || `<div class="muted">No link yet</div>`}
+      ${li.waiting ? `<div class="muted" style="font-size:12px;margin-top:4px">⏳ Asked the laptop — ${laptopOn() ? `ready in ~${(snap.every || 15) * 2} s, tap ⟳` : "it makes the link once it's on"}</div>` : ""}
+      ${needLink.length ? `<button id="mkl" style="width:100%;margin-top:6px">🔗 ${li.stale ? "Update link (new clips)" : "Make link"}${needLink.length > 1 ? ` (${needLink.length})` : ""}</button>` : ""}
+      ${g.relays.length ? `<div class="muted" style="font-size:12px;margin-top:6px">Also passes on for: ${g.relays.map(r => esc(r.d.name)).join(", ")}</div>` : ""}</div>
+    <div class="section"><div class="lbl">Message</div><div class="dm">${esc(dm)}</div></div>`;
+  bar.hidden = false;
+  bar.innerHTML = `<button id="cdm">📋 Copy DM</button><button id="sig" class="accent" ${g.d.ig ? "" : "disabled"}>📨 Send on IG</button>
+    <button id="snt" class="${st.k === 3 ? "on" : ""}">✓ Sent</button>`;
+  if ($("#mkl")) $("#mkl").onclick = () => {
+    for (const x of needLink) edit({ op: "group_link", event_id: ev.id, person: x.d.id });
+    toast(laptopOn() ? "🔗 The laptop makes the link — a few seconds…" : "🔗 Asked — the laptop makes it once it's on");
+    render();
+    if (laptopOn()) sync(false);
+  };
+  const copy = async () => {
+    if (!hasLinks) { toast("No link yet — 🔗 Make link first"); return false; }
+    const ok = await copyText(dm);
+    toast(ok ? `Message for ${g.d.name} copied 📋` : "Couldn't copy — long-press the message to copy it");
+    return ok;
+  };
+  $("#cdm").onclick = copy;
+  $("#sig").onclick = async () => {
+    if (!(await copy())) return;
+    setTimeout(() => { location.href = "https://ig.me/m/" + encodeURIComponent(igHandle(g.d.ig)); }, 400);
+  };
+  $("#snt").onclick = () => {
+    if (st.k === 3) { toast("Already sent ✓"); return; }
+    edit({ op: "sent", event_id: ev.id, person: g.d.id, method: "Instagram" });
+    toast(`${g.d.name} ✓ sent${g.relays.length ? " — also " + g.relays.map(r => r.d.name).join(", ") : ""}`);
+    // next one still to send, like the laptop's list
+    const next = sendGroups(ev.id).filter(x => x.d.id !== g.d.id && (x.reach || !x.d.via)).map(x => ({ x, s: groupState(x) }))
+      .filter(y => y.s.k <= 1).sort((a, b) => a.s.k - b.s.k || a.x.d.name.localeCompare(b.x.d.name))[0];
+    go(next ? { name: "sendp", e: ev.id, pid: next.x.d.id } : { name: "send", e: ev.id });
+  };
+}
+
 function eventClips(eid) {
-  const fs = snap.files.filter(f => f.e === eid).map(f => clip(f.id));
+  const fs = liveFiles().filter(f => f.e === eid).map(f => clip(f.id));
   const by = { todo: f => !f.people.length, unrated: f => !f.rating, all: () => true, best: f => f.rating >= 4 }[filter];
   return fs.filter(by).sort((a, b) => (a.round || "").localeCompare(b.round || "") || a.name.localeCompare(b.name));
 }
@@ -811,7 +1126,17 @@ function renderEvent(main) {
   // 📝 the event's notes, read-only (written on the laptop, DAN-263)
   const notes = (ev.notes || "").trim()
     ? `<details class="section"><summary class="muted">📝 My notes</summary><div style="white-space:pre-wrap;font-size:14px;margin-top:6px">${esc(ev.notes)}</div></details>` : "";
-  main.innerHTML = `${notes}<div class="tabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
+  // 📋 Who was there: on a clip, or there without one (DAN-333)
+  const who = whoOf(ev.id), onClip = new Set(snap.files.filter(f => f.e === ev.id).flatMap(f => (f.people || []).map(realId)));
+  const there = [...new Set([...who.keys(), ...onClip])].filter(id => people().some(p => p.id === id));
+  const toSend = LIB ? sendGroups(ev.id).filter(g => (g.reach || !g.d.via) && groupState(g).k <= 1).length : 0;
+  main.innerHTML = `${notes}
+    <div class="row" style="margin-bottom:10px"><button id="snd" style="flex:1">📤 Send${toSend ? ` · ${toSend}` : ""}</button>
+      <button id="wwt" style="flex:1">📋 Who was there · ${there.length}</button></div>
+    <div id="wwl" hidden class="section"><div class="chips">${there.map(id => `<button data-wp="${esc(id)}">${esc(personName(id))}${onClip.has(id) ? "" : " · 📱"}</button>`).join("")
+      || `<span class="muted">Nobody yet</span>`}</div>
+      <div class="muted" style="font-size:12px">📱 = there, not on a clip. Add someone: 👥 People → them → “Was at”.</div></div>
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-f="${k}" class="${filter === k ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="list">${fs.map(f => `<div data-c="${f.id}"><div class="grow">
         <div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
         <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}
@@ -819,6 +1144,9 @@ function renderEvent(main) {
       || `<div class="muted">Nothing here 🎉</div>`}</div>`;
   main.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; SS("filter", filter); render(); });
   main.querySelectorAll("[data-c]").forEach(d => d.onclick = () => go({ name: "clip", e: ev.id, id: d.dataset.c, list: fs.map(f => f.id) }));
+  $("#snd").onclick = () => go({ name: "send", e: ev.id });
+  $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
+  main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
 }
 
 async function renderClip(main, bar) {
@@ -836,13 +1164,20 @@ async function renderClip(main, bar) {
       <div class="vbar" id="vbar" hidden><button id="vpp">⏸</button><input type="range" id="vseek" min="0" max="1" step="0.1" value="0">
         <span id="vtime"></span><button id="vfs">⛶</button></div>
       <div class="top"><button id="fback">‹</button><div class="ttl"><span></span><small id="frate"></small></div>
-        <span class="muted" id="fpos"></span><button id="fdl" title="Download (watermarked)">⬇</button>
+        <span class="muted" id="fpos"></span><button id="fdl" title="Download (watermarked)">⬇</button><button id="fdel" title="Delete — to the pCloud Trash">🗑</button>
         <button id="fnext" title="Next clip">⏭</button><button id="fsync"></button><button id="fmin"></button></div>`;
     document.body.prepend(stage);
     $("#fback").onclick = () => go({ name: "event", e: view.e });
     $("#fnext").onclick = () => step(1);
     $("#fdl").onclick = () => download(f);
     $("#fq").onclick = e => { e.stopPropagation(); qMenu(); };
+    $("#fdel").onclick = () => {
+      if (!confirm("Delete this clip? The original, the render and the phone's copy go to the pCloud Trash.")) return;
+      edit({ op: "delete_file", file_id: f.id });
+      toast("🗑 Deleted" + (laptopOn() ? "" : " — the laptop does it once it's on"));
+      const list = view.list.filter(x => x !== f.id), nx = list[Math.min(i, list.length - 1)];
+      go(nx ? { ...view, list, id: nx, pick: null } : { name: "event", e: view.e });
+    };
     $("#fsync").onclick = () => sync(false);
     $("#fmin").onclick = () => { focusMin = !focusMin; SS("min", focusMin); render(); };
     // swipe left / right on the video for the next / previous clip
@@ -1241,8 +1576,11 @@ function newPerson(name) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(view.name === "clip" ? { name: "event", e: view.e }
-  : view.name === "who" ? (view.back || { name: "people" }) : { name: "events" });   // person / people → events
+$("#back").onclick = () => go(view.name === "clip" || view.name === "send" ? { name: "event", e: view.e }
+  : view.name === "sendp" ? { name: "send", e: view.e }
+  : view.name === "who" ? (view.back || { name: "people" })
+  : view.name === "notes" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
+$("#note").onclick = () => { if (view.name !== "notes") go({ name: "notes", back: { ...view } }); };
 $("#sync").onclick = () => sync(false);
 addEventListener("online", () => NATIVE && sync(true));
 
