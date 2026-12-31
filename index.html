@@ -1766,7 +1766,20 @@ function autoQ() {
   }
   return QORDER[Math.min(i, autoCap)];
 }
-const wantQ = () => !STREAMS || flvBroken ? "full" : qPick === "auto" ? autoQ() : qPick;
+// Auto = pCloud's own HLS stream — what its shared-link page plays (undocumented
+// getmediatranscodelink, 1 Jan 2027): 540p / 720p / 1080p made by pCloud, and the
+// phone's player switches between them by itself as the connection changes. Real
+// seeking, the length known up front; the WebView plays it natively, so it needs
+// neither the app's __bvstream nor mpegts (works in app 1 and a browser too).
+// Lowest level ≈ 2.4 Mbit/s, so Low (the FLV stream, ~0.8 Mbit/s) stays as data saver.
+const HLS = !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
+let hlsBroken = false;                   // failed once on this phone → the FLV stream for Auto
+const canFlv = () => STREAMS && !flvBroken;
+const wantQ = () => {
+  if (qPick === "full") return "full";
+  if (qPick === "auto") return HLS && !hlsBroken ? "hls" : canFlv() ? autoQ() : "full";
+  return canFlv() ? qPick : HLS && !hlsBroken ? "hls" : "full";
+};
 function stepDown(q, why) {
   if (qPick !== "auto") return;
   const i = QORDER.indexOf(q);
@@ -1776,26 +1789,38 @@ function stepDown(q, why) {
   toast("Slow connection — next clips in " + QUAL[QORDER[autoCap]].name + " quality");
 }
 const sources = f => {
-  const l = [], q = wantQ();
-  if (q !== "full" || !STREAMS) {
+  const l = [], q = wantQ(), src = f.wm || f.og;
+  if (q !== "full" || !STREAMS && !HLS) {
     if (f.pv && q !== "low") l.push({ path: f.pv });      // a stored 720p copy, where one is left (old app: as before)
-    if (q !== "full" && (f.wm || f.og)) l.push({ path: f.wm || f.og, flv: 1, q });
+    if (q === "hls" && src) {
+      l.push({ path: src, hls: 1 });
+      if (canFlv()) l.push({ path: src, flv: 1, q: autoQ() });   // HLS fails → pCloud's FLV stream
+    }
+    if (QUAL[q] && src) l.push({ path: src, flv: 1, q });
   }
   [f.wm, f.og].forEach(p => p && l.push({ path: p }));
   return l;
 };
+const kind = s => s.hls ? "hls" : s.flv ? "flv-" + s.q : "file";
 // "720p · auto" on the video; what's playing now
 function qTag(s) {
   const b = $("#fq"); if (!b) return;
-  b.hidden = !STREAMS;
-  if (s) b.dataset.now = s.flv ? QUAL[s.q].tag : s.path === clip($("#stage")?.dataset.id)?.pv ? "720p copy" : "Full";
-  b.textContent = (b.dataset.now || "…") + (qPick === "auto" ? " · auto" : "");
+  b.hidden = !STREAMS && !HLS;
+  if (s) b.dataset.now = s.hls ? "hls" : s.flv ? QUAL[s.q].tag : s.path === clip($("#stage")?.dataset.id)?.pv ? "720p copy" : "Full";
+  let now = b.dataset.now || "…";
+  if (now === "hls") {                    // what pCloud's stream is showing right now: 540p / 720p / 1080p
+    const v = $("#vid"), px = v && Math.min(v.videoWidth, v.videoHeight);
+    now = px ? Math.round(px / 10) * 10 + "p" : "Auto";
+  }
+  b.textContent = now + (qPick === "auto" ? " · auto" : "");
 }
 function qMenu() {
   const st = $("#stage"); let m = st.querySelector(".qmenu");
   if (m) return m.remove();
   m = document.createElement("div"); m.className = "qmenu";
-  const opts = [["auto", "Auto", "by connection"], ...QORDER.map(k => [k, QUAL[k].name, QUAL[k].note]), ["full", "Full", "the full render · ~25 Mbit/s"]];
+  const opts = [["auto", "Auto", HLS ? "pCloud picks 540p–1080p by connection" : "by connection"],
+    ...(canFlv() ? QORDER.map(k => [k, QUAL[k].name, QUAL[k].note + (k === "low" ? " · data saver" : "")]) : []),
+    ["full", "Full", "the full render · ~25 Mbit/s"]];
   m.innerHTML = opts.map(([k, n, d]) => `<button data-q="${k}" class="${qPick === k ? "on" : ""}">${n}<small>${d}</small></button>`).join("");
   m.querySelectorAll("[data-q]").forEach(b => b.onclick = e => {
     e.stopPropagation(); m.remove();
@@ -1813,10 +1838,16 @@ const mmss = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 6
 // a pCloud link is good for hours; asking for it again costs a round trip
 const links = new Map();
 async function linkFor(s) {
-  const key = (s.flv ? "flv-" + s.q + ":" : "") + s.path, c = links.get(key);
+  const key = kind(s) + ":" + s.path, c = links.get(key);
   if (c && Date.now() - c.at < 2 * 3600e3) return c.url;
   const url = s.flv
     ? await api("getvideolink", { path: s.path, resolution: QUAL[s.q].res, vbitrate: QUAL[s.q].vb, fixedbitrate: 1 }).then(j => "https://" + j.hosts[0] + j.path)
+    : s.hls
+    ? await api("getmediatranscodelink", { path: s.path, mediatype: "video", transcodeahead: 1 }).then(j => {
+        const v = (j.variants || []).find(x => x.transcodetype === "hls" || /\.m3u8$/.test(x.path));
+        if (!v) throw new Error("no pCloud stream for this clip");
+        return "https://" + v.hosts[0] + v.path;
+      })
     : await fileUrl(s.path);
   links.set(key, { url, at: Date.now() });
   return url;
@@ -1937,7 +1968,7 @@ function unload(v) {
   if (!v) return;
   if (fp && fp.el === v) flvStop();
   if (ahead?.el === v && ahead.player) { flvKill(ahead.player); ahead.player = null; }
-  try { v.onerror = v.onplaying = v.ontimeupdate = v.onwaiting = null; v.pause(); v.removeAttribute("src"); v.load(); } catch {}
+  try { v.onerror = v.onplaying = v.ontimeupdate = v.onwaiting = v.onresize = null; v.pause(); v.removeAttribute("src"); v.load(); } catch {}
 }
 // the next clip starts loading while this one plays → swiping is instant.
 // pCloud's stream for the next clip starts only once this clip's stream has
@@ -1956,7 +1987,7 @@ async function preloadNext(f) {
       const el = document.createElement("video");
       el.preload = "auto"; el.muted = true; el.playsInline = true;
       if (s.flv) ahead = { id: nid, path: s.path, el, flv: 1, q: s.q, url, player: flvPlayer(el, url, 0) };
-      else { el.src = url; ahead = { id: nid, path: s.path, el }; }
+      else { el.src = url; ahead = { id: nid, path: s.path, kind: kind(s), el }; }
       return;
     } catch (e) {
       if (!/not found|does not exist/i.test(e.message)) return;   // no signal etc. → it loads when we get there
@@ -1970,11 +2001,18 @@ function mount(f, el, list, k) {
   el.playsInline = true; el.setAttribute("playsinline", ""); el.muted = false;
   if (old && old !== el) { unload(old); old.replaceWith(el); }
   el.onwaiting = null;
-  el.onplaying = () => { if (onClip(f)) { $("#vmsg").textContent = ""; qTag(list[k]); preloadNext(f); } };
-  el.onerror = () => {                   // e.g. an HEVC original this phone can't decode
-    if (onClip(f) && list[k + 1]) play(f, list, k + 1);
+  const s = list[k];
+  clearTimeout(mount.dog);
+  el.onplaying = () => { if (onClip(f)) { clearTimeout(mount.dog); $("#vmsg").textContent = ""; qTag(s); preloadNext(f); } };
+  el.onresize = () => s.hls && onClip(f) && qTag();          // pCloud's stream moved to another level
+  const next = () => {
+    if (s.hls) hlsBroken = true;                              // this phone won't play it → FLV / full from now on
+    if (onClip(f) && list[k + 1]) play(f, list, k + 1, el.currentTime || 0);
     else if (onClip(f)) $("#vmsg").textContent = "This clip won't play on the phone. Rating and naming still work.";
   };
+  el.onerror = next;                     // e.g. an HEVC original this phone can't decode
+  // pCloud's stream: nothing after 25 s → the next way
+  if (s.hls) mount.dog = setTimeout(() => { if (onClip(f) && $("#vid") === el && !(el.currentTime > 0)) next(); }, 25000);
   el.play().catch(() => {});
 }
 async function play(f, list, k, at = 0) {
@@ -1995,7 +2033,7 @@ async function play(f, list, k, at = 0) {
         if (at > 1) el.addEventListener("loadedmetadata", () => { el.currentTime = at; }, { once: true });
         mount(f, el, list, k);
         msg.textContent = "";
-        if (s.path !== f.pv && !play.told) { play.told = 1; toast("Streaming the full clip (slower on mobile data)"); }
+        if (!s.hls && s.path !== f.pv && !play.told) { play.told = 1; toast("Streaming the full clip (slower on mobile data)"); }
         return;
       } catch (e) {
         if (s.flv && flvBroken) break;                       // this phone can't play it → full render
@@ -2003,7 +2041,7 @@ async function play(f, list, k, at = 0) {
           msg.textContent = "pCloud won't stream this clip to the app (" + e.message + "). Rating and naming still work.";
           return;
         }
-        if (/not found|does not exist/i.test(e.message) || s.flv && t >= 1) break;   // not on pCloud (yet) → next
+        if (/not found|does not exist/i.test(e.message) || s.flv && t >= 1 || s.hls) break;   // not on pCloud (yet) / no stream → next
         msg.textContent = "Can't stream: " + e.message;     // border-area signal comes and goes
         await sleep(3000 * (t + 1));
       }
@@ -2016,7 +2054,7 @@ function loadVideo(f) {
   if (!list.length) { $("#vmsg").textContent = "No video for this clip yet."; return; }
   if (ahead?.id === f.id) {
     const a = ahead; ahead = null;
-    const k = list.findIndex(s => !!s.flv === !!a.flv && s.path === a.path && s.q === a.q);
+    const k = list.findIndex(s => (a.flv ? !!s.flv && s.q === a.q : kind(s) === a.kind) && s.path === a.path);
     if (k >= 0 && a.flv && a.player && !a.player.bv.err) { flvAdopt(f, a.el, a.player, a.url, 0, list, k); return; }
     if (k >= 0 && !a.flv && !a.el.error) { mount(f, a.el, list, k); return; }
     if (a.player) flvKill(a.player);
