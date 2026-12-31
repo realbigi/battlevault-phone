@@ -1022,10 +1022,12 @@ function notesList() {
   return fresh.reverse().concat(snap?.notes || [])
     .map(n => n.id in done ? { ...n, done: done[n.id] } : n);
 }
+const noteImgs = {};
 function renderNotes(main) {
   $("#title").textContent = "📝 To improve";
   const list = notesList(), open = list.filter(n => !n.done), closed = list.filter(n => n.done);
   const row = n => `<div><div class="grow"><div style="${n.done ? "text-decoration:line-through;color:var(--text3)" : ""};white-space:pre-wrap">${esc(n.text)}</div>
+      ${(n.img || []).length ? `<div class="chips" style="margin:6px 0">${n.img.map(p => `<img data-nimg="${esc(p)}" alt="🖼" style="max-width:30%;max-height:120px;border-radius:6px;cursor:pointer">`).join("")}</div>` : ""}
       <div class="muted">${esc((n.at || "").slice(0, 10))}${n.where ? " · " + esc(n.where) : ""}${n.ticket ? " · " + esc(n.ticket) : ""}${n.pending ? " · ⏳" : ""}</div></div>
       <button data-nd="${esc(n.id)}" class="${n.done ? "on" : ""}">✓</button></div>`;
   main.innerHTML = `<textarea id="ntx" placeholder="What annoys you / what should be better?" enterkeyhint="send"></textarea>
@@ -1043,6 +1045,12 @@ function renderNotes(main) {
   };
   add.onclick = save;
   tx.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } };
+  // 🖼 the note's screenshots (made on the laptop): loaded when shown, tap = big / small
+  main.querySelectorAll("[data-nimg]").forEach(im => {
+    noteImgs[im.dataset.nimg] ||= fileUrl(cfg.folder + "/" + im.dataset.nimg).catch(e => { delete noteImgs[im.dataset.nimg]; throw e; });
+    noteImgs[im.dataset.nimg].then(u => { im.src = u; }).catch(() => { im.alt = navigator.onLine ? "🖼 not on pCloud yet" : "🖼 needs signal"; });
+    im.onclick = () => { const big = im.style.maxWidth === "100%"; im.style.maxWidth = big ? "30%" : "100%"; im.style.maxHeight = big ? "120px" : "none"; };
+  });
   main.querySelectorAll("[data-nd]").forEach(b => b.onclick = () => {
     const n = list.find(x => x.id === b.dataset.nd);
     edit({ op: "app_note_done", note: n.id, done: !n.done });
