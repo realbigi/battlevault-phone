@@ -176,8 +176,9 @@ let LIB = null;
 const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileState.js"), import("./lib/sendState.js"),
                               import("./lib/nameHandle.js"), import("./lib/categoryKinds.js"), import("./lib/personParts.js"),
                               import("./lib/dmReply.js"),       // 💬 DM replies (DAN-346)
-                              import("./lib/eventSettings.js")])  // ⚙ event settings (DAN-348)
-  .then(([dm, fs, ss, nh, ck, pp, dr, es]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es };
+                              import("./lib/eventSettings.js"),   // ⚙ event settings (DAN-348)
+                              import("./lib/personCard.js")])     // 📇 contact card (DAN-354)
+  .then(([dm, fs, ss, nh, ck, pp, dr, es, pc]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es, ...pc };
     if (["send", "sendp", "roles", "replies", "events", "evset"].includes(view.name)) render(); })
   .catch(e => console.warn("lib", e));
 
@@ -417,7 +418,7 @@ async function sync(quiet) {
 function redrawIfFree(before) {
   const a = document.activeElement;
   const typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value || document.querySelector(".nb-o:not(:empty)");
-  if (!typing && (!["clip", "person", "shot", "replies", "people", "who", "notes", "sendp", "roles", "sort", "evset"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
+  if (!typing && (!["clip", "person", "shot", "replies", "people", "who", "notes", "sendp", "roles", "sort", "evset", "wmq", "inbox", "story", "time", "gset"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -425,7 +426,8 @@ function edit(op) {
   op.ts = new Date().toISOString();
   // newest edit of the same kind on the same clip replaces the older one
   queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id)
-    && !(op.op === "rename" && o.op === "rename" && o.person === op.person));
+    && !(op.op === "rename" && o.op === "rename" && o.person === op.person)
+    && !(op.op === "highlight" && o.op === "highlight" && o.event_id === op.event_id && o.do === "save"));
   queue.push(op); SS("queue", queue);
   updateSyncBtn();
   if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 2000); }   // note #24: was 4 s
@@ -445,8 +447,17 @@ function people() {
     const k = snap?.idmap?.[o.person] || o.person;
     if (o.op === "rename") ren[k] = o;
     if (o.op === "merge") { gone.add(o.person); delete ren[k]; }
+    if (o.op === "person_delete") gone.add(k);                 // 📇 DAN-354
+  }
+  const card = {};                  // 📇 contact card edits / photo not in the laptop's copy yet (DAN-354)
+  for (const o of mine) {
+    const k = snap?.idmap?.[o.person] || o.person;
+    if (o.op === "person_card") card[k] = { ...card[k], ...o.set };
+    if (o.op === "person_photo") card[k] = { ...card[k], __pic: o.remove ? 0 : 1 };
   }
   return (snap?.people || []).concat(extra).filter(p => !gone.has(p.id) && realId(p.id) === p.id).map(p => {
+    if (card[p.id] && LIB?.cardOnto) { const { __pic, ...set } = card[p.id];
+      p = LIB.cardOnto(p, set); if (__pic != null) p = { ...p, pic: __pic }; }
     const r = ren[p.id], inf = info[p.id];
     if (inf) p = { ...p, ...(inf.real_name != null ? { rn: inf.real_name } : {}), ...(inf.notes != null ? { nt: inf.notes } : {}) };
     return r ? { ...p, name: r.name, ig: p.ig || r.ig || "", ph: 0 } : p;
@@ -461,6 +472,17 @@ function clip(id) {
     if (o.op === "assign") { f.people = o.people; f.legacy = false; if (o.round) f.round = o.round; }
     if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; f.kept = 0; }
     if (o.op === "keep") { f.round = null; f.cat = null; f.kept = 1; }
+    if (o.op === "candidate") f.pc = o.candidate == null ? undefined : o.candidate ? 1 : 0;     // ⭐ DAN-351
+    if (o.op === "posted") { f.po = o.posted ? "✓" : undefined; f.pu = o.posted ? o.url || f.pu : undefined; }
+    if (o.op === "clip_notes") f.nt = o.notes;
+    if (o.op === "film_notes") f.fn = o.notes;
+    if (o.op === "approve") f.ap = o.approved ? 1 : 0;
+  }
+  for (const o of sent.concat(queue)) {       // 📱 vertical: make / approve / throw away (DAN-351)
+    if (o.op !== "vertical" || !(o.file_ids || []).includes(id)) continue;
+    if (o.do === "make") f.vs = "queued";
+    if (o.do === "approve" || o.do === "unapprove") f.va = o.do === "approve" ? 1 : 0;
+    if (o.do === "discard") { f.wv = null; f.va = 0; f.vs = ""; }
   }
   f.people = [...new Set((f.people || []).map(realId))];     // merged people show once
   return f;
@@ -568,6 +590,12 @@ function render() {
   if (view.name === "roles") return renderRoles(main);
   if (view.name === "sort") return renderSort(main, bar);
   if (view.name === "evset") return renderEventSettings(main, bar);
+  if (view.name === "wmq") return renderWmQueue(main);
+  if (view.name === "inbox") return renderInbox(main);
+  if (view.name === "story") return renderStory(main);
+  if (view.name === "time") return renderTime(main);
+  if (view.name === "gset") return renderSettings(main);
+  if (view.name === "hl") return renderHighlight(main);
 }
 
 // 🗑 deleted on the phone: gone from every list at once; the laptop does the real delete (DAN-336)
@@ -580,13 +608,23 @@ function evStats(eid) {
   return { total: fs.length, unnamed: fs.filter(f => !f.people.length).length, unrated: fs.filter(f => !f.rating).length };
 }
 
+// ＋ New events / 📁 folders made into events on the phone, not in the laptop's copy yet (DAN-352)
+const evMaking = () => sent.concat(queue).filter(o => (o.op === "event_new" || o.op === "event_from_folder") && !snap?.idmap?.[o.temp_id]);
+const madeHere = () => new Set(sent.concat(queue).filter(o => o.op === "event_new" || o.op === "event_from_folder")
+  .map(o => snap?.idmap?.[o.temp_id]).filter(Boolean));
+const evFind = (e, q) => [e.name, e.short_name, e.date, e.location].some(x => (x || "").toLowerCase().includes(q));
 function renderEvents(main) {
   $("#title").textContent = "BattleVault";
   const lf = liveFiles();
-  const gone = evGone();
-  const evs = snap.events.filter(e => !gone.has(e.id) && (lf.some(f => f.e === e.id) || (snap.send || []).some(f => f.e === e.id)
-    || view.allEv)).map(evShown);
-  const active = evs.filter(e => !e.backlog), backlog = evs.filter(e => e.backlog);
+  const gone = evGone(), made = madeHere();
+  const q = (view.q || "").trim().toLowerCase();
+  const soon = dayOf(new Date(Date.now() - 14 * 864e5));   // upcoming / just made events show before they have clips
+  const evs = snap.events.filter(e => !gone.has(e.id) && (q || lf.some(f => f.e === e.id) || (snap.send || []).some(f => f.e === e.id)
+    || view.allEv || made.has(e.id) || (e.date || "") >= soon)).map(evShown).filter(e => !q || evFind(e, q));
+  const active = evs.filter(e => !e.backlog && !e.done), backlog = evs.filter(e => e.backlog && !e.done), done = evs.filter(e => e.done);
+  const making = evMaking(), taken = new Set(making.map(o => o.folder_path).filter(Boolean));
+  const folders = (snap.new_folders || []).filter(x => !taken.has(x.folder_path));
+  const archQ = q ? evArchived().filter(a => evFind(a, q)) : [];
   const row = e => { const s = evStats(e.id);
     return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
       <div class="muted">${esc(e.date)} · ${s.total} clips${e.done ? " · 🏁 done" : ""}</div></div>
@@ -597,20 +635,46 @@ function renderEvents(main) {
       <ol style="margin:6px 0 0 18px;padding:0;font-size:13px">${n.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></div>`).join("")}
     ${hereCard()}
     ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
+    ${wmqLine()}${inboxLine()}${timeLine()}
     ${repliesOpen().length ? `<button id="reps" class="accent" style="width:100%;margin-bottom:8px">💬 DM replies to confirm (${repliesOpen().length})</button>` : ""}
     <div class="row" style="margin-bottom:8px"><button id="np" style="flex:1">＋ New person</button>
       <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
-    <button id="nts" style="width:100%;margin-bottom:12px">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
+    <div class="row" style="margin-bottom:12px"><button id="nts" style="flex:2">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
+      ${snap.settings ? `<button id="gset" style="flex:1">⚙ Settings</button>` : ""}</div>
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
+    <div class="row" style="margin-bottom:8px"><button id="nev" style="flex:1">＋ New event</button>
+      ${folders.length ? `<button id="nfold" style="flex:1" class="${view.fold ? "on" : ""}">📁 New folders · ${folders.length}</button>` : ""}</div>
+    ${view.fold && folders.length ? `<div class="section"><div class="muted" style="margin-bottom:6px">Folders made by hand on pCloud with no event yet — the laptop makes the event with your standard LUTs and reads in what's there.</div>
+      <div class="list">${folders.map((x, i) => `<div><div class="grow"><div class="t">${esc(x.name || x.folder)}</div>
+        <div class="muted">${esc(x.date || "")}${x.type === "shoot" ? " · 📸 shoot" : ""} · ${esc(x.folder)}</div></div>
+        <button data-fold="${i}" style="flex:none">Make event</button></div>`).join("")}</div></div>` : ""}
+    <input id="evq" type="search" placeholder="🔎 Search events — name, code, date, place" value="${esc(view.q || "")}" style="margin-bottom:8px">
+    ${making.length ? `<div class="list" style="margin-bottom:8px">${making.map(o => `<div><div class="grow"><div class="t">${esc(o.form?.name || o.name || o.folder_path?.split(/[\\/]/).pop() || "New event")}</div>
+      <div class="muted">⏳ being created${laptopOn() ? "" : " once the laptop is on"}</div></div></div>`).join("")}</div>` : ""}
     <div class="list">${active.map(row).join("")}</div>
+    ${q && !evs.length && !archQ.length ? `<div class="muted center">No event matches “${esc(view.q)}”.</div>` : ""}
     ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}
+    ${done.length ? `<div class="section"><button id="donel" style="width:100%">🏁 Done · ${done.length} ${view.doneOpen || q ? "▴" : "▾"}</button>
+      ${view.doneOpen || q ? `<div class="list" style="margin-top:6px">${done.map(row).join("")}</div>` : ""}</div>` : ""}
+    ${archQ.length ? `<div class="section"><div class="lbl">🗄 Archived</div><div class="list">${archQ.map(a => `<div><div class="grow"><div class="t">${esc(a.name)}</div>
+      <div class="muted">${esc(a.date)}</div></div><button data-unarch="${esc(a.id)}">Unarchive</button></div>`).join("")}</div></div>` : ""}
     <div class="row section"><button id="allev" style="flex:1">${view.allEv ? "Only events with clips" : "Show events without clips too"}</button>
       ${evArchived().length ? `<button id="arch" style="flex:1">🗄 Archived · ${evArchived().length}</button>` : ""}</div>
     ${view.arch ? `<div class="list section">${evArchived().map(a => `<div><div class="grow"><div class="t">${esc(a.name)}</div>
       <div class="muted">${esc(a.date)}</div></div><button data-unarch="${esc(a.id)}">Unarchive</button></div>`).join("")}</div>` : ""}`;
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
+  $("#nev").onclick = () => go({ name: "evset", e: "new" });
+  if ($("#nfold")) $("#nfold").onclick = () => go({ ...view, fold: !view.fold });
+  main.querySelectorAll("[data-fold]").forEach(b => b.onclick = () => {
+    const x = folders[+b.dataset.fold];
+    edit({ op: "event_from_folder", temp_id: "new_ev" + Math.random().toString(36).slice(2, 10), folder_path: x.folder_path, name: x.name || "" });
+    toast("📁 " + (x.name || x.folder) + " — the laptop makes the event" + (laptopOn() ? "" : " once it's on")); render();
+  });
+  if ($("#donel")) $("#donel").onclick = () => go({ ...view, doneOpen: !view.doneOpen });
+  $("#evq").oninput = e => { view.q = e.target.value; const at = e.target.selectionStart;
+    renderEvents(main); const i = $("#evq"); i.focus(); i.setSelectionRange(at, at); };
   $("#allev").onclick = () => go({ ...view, allEv: !view.allEv });
   if ($("#arch")) $("#arch").onclick = () => go({ ...view, arch: !view.arch });
   main.querySelectorAll("[data-unarch]").forEach(b => b.onclick = () => {
@@ -619,6 +683,10 @@ function renderEvents(main) {
   });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
   if ($("#reps")) $("#reps").onclick = () => go({ name: "replies" });
+  if ($("#wmqb")) $("#wmqb").onclick = () => go({ name: "wmq", back: { name: "events" } });
+  if ($("#gset")) $("#gset").onclick = () => go({ name: "gset", back: { name: "events" } });
+  if ($("#timb")) $("#timb").onclick = () => go({ name: "time", back: { name: "events" } });
+  if ($("#inbb")) $("#inbb").onclick = () => go({ name: "inbox", tab: inboxLeft().length ? "inbox" : "intake", sel: [], back: { name: "events" } });
   $("#ppl").onclick = () => go({ name: "people" });
   $("#nts").onclick = () => go({ name: "notes", back: { name: "events" } });
   wireHereCard();
@@ -1135,7 +1203,9 @@ function renderWho(main) {
       <div class="chips">${eventsOf(pid).map(e => `<span class="pill">${esc(e.short || e.name)}</span>`).join("") || `<span class="muted">No event yet</span>`}</div>
       <div class="row"><select id="wev" style="flex:1">${eventOptions(hereNow()?.event_id || "", "— which event? —")}</select>
         <button id="wat" disabled>＋ Was there</button></div>
-      <div class="muted" style="font-size:12px">Goes into that event's 📋 Who was there — also when you didn't film them.</div></div>`;
+      <div class="muted" style="font-size:12px">Goes into that event's 📋 Who was there — also when you didn't film them.</div></div>
+    <div id="wcard"></div>`;
+  wireCard($("#wcard"), me);
   const back = () => go(view.back || { name: "people" });
   const box = nameBox($("#wbox"), me, { onDone: back });
   $("#wgo").onclick = () => box.save();
@@ -1155,6 +1225,89 @@ function renderWho(main) {
   wat.onclick = () => {
     edit({ op: "attend", person: pid, event_id: wev.value, note: WAS_AT });
     toast(`✓ ${me.name} was at ${evName(wev.value)}`); render();
+  };
+}
+
+// ── 📇 The rest of the laptop's contact card (DAN-354): crew, WhatsApp, roles,
+// styles, person / event page, 🕺🏻/💃🏻, aliases, reach via, DMs closed, photo,
+// share links, delete — a save sends only what changed; the laptop's update_dancer applies it.
+function wireCard(host, me) {
+  if (!LIB?.cardPatch) { host.innerHTML = ""; return; }
+  const L = LIB, pid = me.id;
+  if (view.card?.pid !== pid) view.card = { pid, orig: L.cardOf(me), f: JSON.parse(JSON.stringify(L.cardOf(me))), open: false };
+  const c = view.card, f = c.f;
+  const others = people().filter(p => p.id !== pid && !isUnknown(p));
+  const via = others.find(p => p.id === f.contact_via_id);
+  const tags = (all, cur, attr) => [...new Set([...all, ...cur])].map(t =>
+    `<button ${attr}="${esc(t)}" class="${cur.includes(t) ? "on" : ""}">${esc(t)}${all.includes(t) ? "" : " ✕"}</button>`).join("");
+  const dirty = Object.keys(L.cardPatch(c.orig, f)).length;
+  const sum = [f.crew && "👥 " + f.crew, f.wa && "📱 " + f.wa, f.roles.join(" · "), f.styles.join(" · "),
+    f.type === "event_page" && "🎪 event page", via && "↪ via " + via.name, f.dm_closed && "🔒 DMs closed", me.pic && "📷"].filter(Boolean).join(" · ");
+  host.innerHTML = `<div class="section"><div class="lbl">📇 Contact card</div>
+    ${!c.open ? `<div class="muted" style="margin-bottom:6px">${esc(sum || "No crew, WhatsApp or styles yet")}</div>
+      <button id="cdopen" style="width:100%">✎ Crew, WhatsApp, roles, styles, photo…</button>` : `
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <div class="chips"><button data-ct="person" class="${f.type !== "event_page" ? "on" : ""}">🙂 Person</button>
+        <button data-ct="event_page" class="${f.type === "event_page" ? "on" : ""}">🎪 Event page</button></div>
+      <input data-cf="crew" placeholder="Crew" value="${esc(f.crew)}" autocomplete="off">
+      <input data-cf="wa" placeholder="WhatsApp +xx…" value="${esc(f.wa)}" inputmode="tel" autocomplete="off">
+      ${f.type !== "event_page" ? `<div class="muted">Roles</div><div class="chips">${tags(L.ROLES, f.roles, "data-crole")}</div>
+      <div class="row"><input id="crolec" placeholder="Custom role / tag…"><button id="croleadd" style="flex:none">Add</button></div>
+      <div class="muted">Styles</div><div class="chips">${tags(L.STYLES, f.styles, "data-csty")}</div>
+      <div class="row"><input id="cstyc" placeholder="Custom style…"><button id="cstyadd" style="flex:none">Add</button></div>
+      <div class="muted">In captions</div><div class="chips">
+        <button data-cg="m" class="${f.gender === "m" ? "on" : ""}">🕺🏻 man</button>
+        <button data-cg="f" class="${f.gender === "f" ? "on" : ""}">💃🏻 woman</button></div>` : ""}
+      ${f.aliases.length ? `<div class="muted">Also known as — tap to remove</div><div class="chips">${f.aliases.map(a =>
+        `<button data-cal="${esc(a)}">${esc(a)} ✕</button>`).join("")}</div>` : ""}
+      <div class="muted">Reach via someone else (they pass the videos on)</div>
+      <div class="row"><input id="cvia" list="cvial" placeholder="— nobody —" value="${esc(via?.name || "")}" style="flex:1" autocomplete="off">
+        ${via ? `<button id="cviax" style="flex:none">✕</button>` : ""}</div>
+      <datalist id="cvial">${others.slice(0, 400).map(p => `<option value="${esc(p.name)}">`).join("")}</datalist>
+      <label class="row"><input type="checkbox" id="cdmc" ${f.dm_closed ? "checked" : ""} style="width:auto"><span>🔒 Their DMs are closed to me</span></label>
+      <button class="accent" id="cdsave" ${dirty ? "" : "disabled"}>${dirty ? "✓ Save card" : "Nothing changed"}</button>
+      <div class="row"><label class="pill" style="flex:1;text-align:center">📷 ${me.pic ? "New photo" : "Add photo"}
+          <input type="file" id="cpic" accept="image/*" style="display:none"></label>
+        ${me.pic ? `<button id="cpicx" style="flex:1">Remove photo</button>` : ""}</div>
+      <button id="clinks">🔗 Make share links for all ${esc(me.name)}'s clips</button>
+      <button id="cdel" class="danger">🗑 Delete ${esc(me.name)}</button>
+      <div class="muted" style="font-size:12px">Delete takes them off their clips (the clips stay), as on the laptop.</div>
+    </div>`}</div>`;
+  const redraw = () => { const y = scrollY; wireCard(host, me); scrollTo(0, y); };
+  if (!c.open) { $("#cdopen").onclick = () => { c.open = true; redraw(); }; return; }
+  const upd = () => { const d = Object.keys(L.cardPatch(c.orig, f)).length;
+    $("#cdsave").disabled = !d; $("#cdsave").textContent = d ? "✓ Save card" : "Nothing changed"; };
+  host.querySelectorAll("[data-cf]").forEach(el => el.oninput = () => { f[el.dataset.cf] = el.value; upd(); });
+  host.querySelectorAll("[data-ct]").forEach(b => b.onclick = () => { f.type = b.dataset.ct; redraw(); });
+  host.querySelectorAll("[data-crole]").forEach(b => b.onclick = () => { f.roles = L.toggleTag(f.roles, b.dataset.crole); redraw(); });
+  host.querySelectorAll("[data-csty]").forEach(b => b.onclick = () => { f.styles = L.toggleTag(f.styles, b.dataset.csty); redraw(); });
+  host.querySelectorAll("[data-cg]").forEach(b => b.onclick = () => { f.gender = f.gender === b.dataset.cg ? "" : b.dataset.cg; redraw(); });
+  host.querySelectorAll("[data-cal]").forEach(b => b.onclick = () => { f.aliases = f.aliases.filter(a => a !== b.dataset.cal); redraw(); });
+  const addTag = (inp, key) => { const v = $(inp).value.trim(); if (v && !f[key].includes(v)) f[key] = [...f[key], v]; redraw(); };
+  if ($("#croleadd")) { $("#croleadd").onclick = () => addTag("#crolec", "roles"); $("#cstyadd").onclick = () => addTag("#cstyc", "styles"); }
+  $("#cvia").onchange = e => { const p = others.find(x => x.name === e.target.value.trim());
+    if (e.target.value.trim() && !p) return toast("Pick someone from the list");
+    f.contact_via_id = p?.id || ""; redraw(); };
+  if ($("#cviax")) $("#cviax").onclick = () => { f.contact_via_id = ""; redraw(); };
+  $("#cdmc").onchange = e => { f.dm_closed = e.target.checked; upd(); };
+  $("#cdsave").onclick = () => {
+    const set = L.cardPatch(c.orig, f);
+    if (!Object.keys(set).length) return;
+    if (set.roles && !set.roles.length) set.roles = ["Dancer"];
+    edit({ op: "person_card", person: pid, set });
+    view.card = null; toast("📇 Card saved" + (laptopOn() ? "" : " — the laptop applies it once it's on")); render();
+  };
+  $("#cpic").onchange = async e => { const file = e.target.files?.[0]; if (!file) return;
+    const b = await shrinkPic(file); const r = new FileReader();
+    r.onload = () => { edit({ op: "person_photo", person: pid, image: r.result }); toast("📷 Photo saved"); view.card = null; render(); };
+    r.readAsDataURL(b); };
+  if ($("#cpicx")) $("#cpicx").onclick = () => { edit({ op: "person_photo", person: pid, remove: true }); toast("Photo removed"); view.card = null; render(); };
+  $("#clinks").onclick = () => { edit({ op: "person_links", person: pid });
+    toast("🔗 The laptop makes the links" + (laptopOn() ? "" : " once it's on")); };
+  $("#cdel").onclick = () => {
+    if (!confirm(`Delete ${me.name}? They come off their clips (the clips stay). This can't be undone.`)) return;
+    edit({ op: "person_delete", person: pid }); toast("🗑 " + me.name + " deleted"); view.card = null;
+    go(view.back || { name: "people" });
   };
 }
 
@@ -1762,7 +1915,9 @@ function renderSendPerson(main, bar) {
       ${li.waiting ? `<div class="muted" style="font-size:12px;margin-top:4px">⏳ Asked the laptop — ${laptopOn() ? `ready in ~${(snap.every || 15) * 2} s, tap ⟳` : "it makes the link once it's on"}</div>` : ""}
       ${needLink.length ? `<button id="mkl" style="width:100%;margin-top:6px">🔗 ${li.stale ? "Update link (new clips)" : "Make link"}${needLink.length > 1 ? ` (${needLink.length})` : ""}</button>` : ""}
       ${g.relays.length ? `<div class="muted" style="font-size:12px;margin-top:6px">Also passes on for: ${g.relays.map(r => esc(r.d.name)).join(", ")}</div>` : ""}</div>
-    <div class="section"><div class="lbl">Message</div><div class="dm">${esc(dm)}</div></div>`;
+    <div class="section"><div class="lbl">Message</div><div class="dm">${esc(dm)}</div></div>
+    ${permBox(ev, g.d.id)}`;
+  wirePerm(main, ev, g.d.id);
   bar.hidden = false;
   bar.innerHTML = `<button id="cdm">📋 Copy DM</button><button id="sig" class="accent" ${g.d.ig ? "" : "disabled"}>📨 Send on IG</button>
     <button id="snt" class="${st.k === 3 ? "on" : ""}">✓ Sent</button>`;
@@ -1803,7 +1958,9 @@ function roundOrder(ev) {
 function eventClips(eid, round = view.round, flt = filter) {
   const ev = snap.events.find(e => e.id === eid), ro = roundOrder(ev);
   const fs = liveFiles().filter(f => f.e === eid).map(f => clip(f.id));
-  const by = { todo: f => !f.people.length, unrated: f => !f.rating, all: () => true, best: f => f.rating >= 4 }[flt];
+  const by = { todo: f => !f.people.length, unrated: f => !f.rating, all: () => true, best: f => f.rating >= 4,
+    // ⭐ DAN-351: the laptop's 8 · Review (not decided yet) and its posting list
+    review: f => f.pc == null && !!(f.wm || f.pv), post: f => f.pc === 1 && !f.po }[flt] || (() => true);
   return fs.filter(f => by(f) && (!round || (f.round || "") === round))
     .sort((a, b) => ro(a.round) - ro(b.round) || (a.round || "").localeCompare(b.round || "")
       || a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -1840,7 +1997,7 @@ function renderEvent(main) {
   const shown = evShown(ev);
   $("#title").textContent = shown.short_name || shown.name;
   const fs = eventClips(ev.id);
-  const tabs = [["todo", "To name"], ["unrated", "Unrated"], ["best", "★ 4+"], ["all", "All"]];
+  const tabs = [["todo", "To name"], ["unrated", "Unrated"], ["best", "★ 4+"], ["review", "⭐ Review"], ["post", "📤 To post"], ["all", "All"]];
   // 📝 the event's notes, read-only (written on the laptop, DAN-263)
   const notes = (ev.notes || "").trim()
     ? `<details class="section"><summary class="muted">📝 My notes</summary><div style="white-space:pre-wrap;font-size:14px;margin-top:6px">${esc(ev.notes)}</div></details>` : "";
@@ -1861,7 +2018,8 @@ function renderEvent(main) {
   if (view.round && !roundsHere.includes(view.round)) view.round = null;
   main.innerHTML = `${notes}
     <div class="row" style="margin-bottom:10px"><button id="emic" style="flex:1" title="Hold to talk, or tap to start and ⏹ to stop">🎙 Say a note about this event</button>
-      <button id="eset" title="⚙ Event settings — everything the laptop's settings can change">⚙ Settings</button></div>
+      <button id="eset" title="⚙ Event settings — everything the laptop's settings can change">⚙ Settings</button>
+      <button id="estory" title="📖 Story text, preview link, story image, blog draft">📖 Story</button></div>
     <button class="accent" id="nm" style="width:100%;margin-bottom:10px" ${evStats(ev.id).unnamed ? "" : "disabled"}>✎ Name · ${evStats(ev.id).unnamed} unnamed</button>
     ${unk.length ? `<button id="unk" style="width:100%;margin-bottom:10px;border-color:var(--amber);color:var(--amber)">❓ ${unk.length} unknown — know who they are?</button>
       <div id="unkl" ${view.unk ? "" : "hidden"} class="section" style="margin-top:0;margin-bottom:12px"></div>` : ""}
@@ -1872,6 +2030,9 @@ function renderEvent(main) {
     <div class="row" style="margin-bottom:10px"><button id="wmk" style="flex:1" ${wmTodo ? "" : "disabled"}>💧 ${wmTodo ? `Watermark · ${wmTodo}` : wmBusy ? "Rendering" : "Watermark ✓"}${
       wmBusy ? ` · ⏳ ${wmBusy}` : ""}</button>
       ${STREAMS ? `<button id="off" style="flex:1">${offLabel(ev.id)}</button>` : ""}</div>
+    <button id="hlt" style="width:100%;margin-bottom:10px">✨ Highlight${hlLabel(ev.id)}</button>
+    ${wmBusy || (snap.wmq?.waiting || {})[ev.id] ? `<button id="wmqe" style="width:100%;margin-bottom:10px">💧 Queue${
+      (snap.wmq?.waiting || {})[ev.id] ? ` · ${snap.wmq.waiting[ev.id]} waiting` : ""} — progress, ⏹ stop</button>` : ""}
     <div id="wwl" hidden class="section"><div class="chips">${there.map(id => `<button data-wp="${esc(id)}">${esc(personName(id))}${onClip.has(id) ? "" : " · 📱"}</button>`).join("")
       || `<span class="muted">Nobody yet</span>`}</div>
       <div class="muted" style="font-size:12px">📱 = there, not on a clip. Add someone: 👥 People → them → “Was at”.</div></div>
@@ -1880,7 +2041,7 @@ function renderEvent(main) {
       `<button data-rf="${esc(r)}" class="${view.round === r ? "on" : ""}">${esc(r || "no round")}</button>`).join("")}</div>` : ""}
     <div class="list">${fs.map(f => `<div data-c="${f.id}"><div class="grow">
         <div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
-        <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}
+        <div class="muted">${esc([f.cat, f.round].filter(Boolean).join(" / ") || "no round")}${f.rating ? " · " + "★".repeat(f.rating) : ""}${f.po ? " · ✓ posted" : f.pc === 1 ? " · 📤" : ""}${f.ap ? " · 👍" : ""}
           ${!f.people.length && f.g?.length ? " · 🤖 " + esc(f.g.map(personName).join(" & ")) : !f.people.length && f.props.length ? " · 💡 " + esc(f.props[0].name) : ""}</div></div>
         ${offIds.has(f.id) ? `<span class="muted" title="On the phone — plays without signal">📥</span>` : ""}
         ${(st => st ? `<span class="pill ${st.k === "err" ? "warn" : ""}" title="${esc(st.t)}">${st.k === "err" ? "⚠" : "⏳"}</span>` : "")(clipState(f.id))}</div>`).join("")
@@ -1890,6 +2051,7 @@ function renderEvent(main) {
   main.querySelectorAll("[data-rf]").forEach(b => b.onclick = () => { view.round = b.dataset.rf || null; render(); });
   // ✎ Name: round by round from the first unnamed clip, every clip of the event in the list
   micButton($("#emic"), voiceOn("event", ev.id, "this event's 📝 notes"));
+  $("#hlt").onclick = () => go({ name: "hl", e: ev.id });
   $("#nm").onclick = () => {
     let list = eventClips(ev.id, view.round, "all");
     if (!list.some(f => !f.people.length)) list = eventClips(ev.id, null, "all");
@@ -1923,9 +2085,11 @@ function renderEvent(main) {
   }
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
   $("#eset").onclick = () => go({ name: "evset", e: ev.id });
+  $("#estory").onclick = () => go({ name: "story", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
   $("#srt").onclick = () => go({ name: "sort", e: ev.id });
   if ($("#off")) $("#off").onclick = () => offTap(ev);
+  if ($("#wmqe")) $("#wmqe").onclick = () => go({ name: "wmq", e: ev.id, back: { name: "event", e: ev.id } });
   $("#wmk").onclick = () => {
     if (!confirm(`Watermark ${wmTodo} clip${wmTodo === 1 ? "" : "s"} of ${ev.short || ev.name}? The laptop renders them${laptopOn() ? "" : " once it's on"}.`)) return;
     edit({ op: "watermark", event_id: ev.id });
@@ -1933,6 +2097,599 @@ function renderEvent(main) {
   };
   $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
   main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
+}
+
+// 💬 may I post them? set by hand — the laptop's 7 · Feedback (DAN-351). Sent + no answer counts as OK (📝 #29).
+function permOf(ev, pid) {
+  let st = (ev.perm || {})[pid] || "";
+  for (const o of sent.concat(queue)) if (o.op === "permission" && o.event_id === ev.id && realId(o.person) === pid) st = o.status || "";
+  return st;
+}
+function permBox(ev, pid) {
+  const st = permOf(ev, pid);
+  return `<div class="section"><div class="lbl">💬 May I post them?</div><div class="chips">${
+    [["allowed", "✓ Yes"], ["conditions", "⚠ Yes, but…"], ["denied", "✗ No"]].map(([k, l]) =>
+      `<button data-perm="${k}" class="${st === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="muted">${st ? "Tap again to clear." : "No answer yet — once the DM is sent that counts as OK."}</div></div>`;
+}
+function wirePerm(main, ev, pid) {
+  main.querySelectorAll("[data-perm]").forEach(b => b.onclick = () => {
+    const v = permOf(ev, pid) === b.dataset.perm ? "" : b.dataset.perm;
+    edit({ op: "permission", event_id: ev.id, person: pid, status: v });
+    toast(v ? { allowed: "✓ May post", conditions: "⚠ Yes, with conditions", denied: "✗ Not to be posted" }[v] : "↩ Cleared"); render();
+  });
+}
+
+// ── ⭐ Review / Library / Check on a clip (DAN-351): the laptop's 8 · Review, ⭐ Library and Check ──
+function reviewPanel(f) {
+  const chk = { short: "⚠ Too short — the render is shorter than the original", mismatch: "✗ Wrong clip — the render doesn't match the original",
+                dupe: "⧉ Same as another clip", ok: "" }[f.cs] || "";
+  const vReady = f.wv && (!f.vs || f.vs === "done"), vBusy = f.vs === "queued" || f.vs === "processing";
+  const fn = f.fn || [], presets = [...new Set([...(snap.film_presets || []), ...fn])];
+  return `<div class="section"><div class="lbl">⭐ Post it?</div>
+      <div class="chips"><button data-pc="1" class="${f.pc === 1 ? "on" : ""}">📤 On the posting list</button>
+        <button data-pc="0" class="${f.pc === 0 ? "on" : ""}">✗ Skip</button>
+        <button data-po class="${f.po ? "on" : ""}">${f.po ? "✓ Posted" : "Posted?"}</button></div>
+      ${f.po && f.pu ? `<div class="muted"><a href="${esc(f.pu)}" target="_blank" style="color:var(--teal)">🔗 the post</a></div>` : ""}</div>
+    <div class="section"><div class="lbl">📝 Clip notes — what makes it special</div>
+      <textarea id="cnt" rows="2" placeholder="e.g. the freeze at 0:42">${esc(f.nt || "")}</textarea></div>
+    <details class="section" ${fn.length ? "open" : ""}><summary class="muted">🎥 Filming notes${fn.length ? " · " + esc(fn.join(", ")) : ""}</summary>
+      <div class="chips">${presets.map(n => `<button data-fn="${esc(n)}" class="${fn.includes(n) ? "on" : ""}">${esc(n)}</button>`).join("")}</div>
+      <div class="row"><input id="fnc" placeholder="Own words…"><button id="fnadd" style="flex:none">Add</button></div></details>
+    ${f.wm ? `<div class="section"><div class="lbl">👍 Check</div>
+      ${chk ? `<div class="err">${chk}</div>` : ""}
+      <div class="chips"><button data-ap class="${f.ap ? "on" : ""}">${f.ap ? "👍 Approved" : "👍 Approve"}</button></div>
+      <div class="muted">Approved clips are the ones Send delivers.</div>
+      <div class="chips">${vReady ? `<button data-vw class="${view.vert === f.id ? "on" : ""}">${view.vert === f.id ? "▶ Watching the vertical" : "▶ Watch the vertical"}</button>
+          <button data-vt="${f.va ? "unapprove" : "approve"}" class="${f.va ? "on" : ""}">${f.va ? "📱 Vertical approved" : "📱 Approve vertical"}</button>
+          <button data-vt="discard" class="danger">🗑 Throw vertical away</button>`
+        : vBusy ? `<span class="muted">📱 The laptop is making the vertical…</span>`
+        : `<button data-vt="make">📱 Make a vertical (9:16)</button>`}</div>
+      ${f.va ? `<div class="muted">The vertical goes out instead of the horizontal.</div>` : ""}</div>` : ""}`;
+}
+function wireReview(f, main) {
+  main.querySelectorAll("[data-pc]").forEach(b => b.onclick = () => {
+    const v = +b.dataset.pc, off = f.pc === v;
+    edit({ op: "candidate", file_id: f.id, candidate: off ? null : !!v });
+    toast(off ? "↩ Undecided" : v ? "📤 On the posting list" : "✗ Skipped"); render();
+  });
+  const po = main.querySelector("[data-po]");
+  if (po) po.onclick = () => {
+    if (f.po) { edit({ op: "posted", file_id: f.id, posted: false }); toast("Not posted"); return render(); }
+    const url = prompt("Posted ✓ — the link to the post (optional):", "") ?? null;
+    if (url === null) return;
+    edit({ op: "posted", file_id: f.id, posted: true, url: url.trim() }); toast("✓ Posted"); render();
+  };
+  const cnt = main.querySelector("#cnt");
+  if (cnt) cnt.onchange = () => { if (cnt.value.trim() !== (f.nt || "")) { edit({ op: "clip_notes", file_id: f.id, notes: cnt.value.trim() }); toast("📝 Saved"); } };
+  const setFn = list => { edit({ op: "film_notes", file_id: f.id, notes: list }); render(); };
+  main.querySelectorAll("[data-fn]").forEach(b => b.onclick = () => {
+    const n = b.dataset.fn, cur = f.fn || [];
+    setFn(cur.includes(n) ? cur.filter(x => x !== n) : [...cur, n]);
+  });
+  const fa = main.querySelector("#fnadd");
+  if (fa) fa.onclick = () => { const v = main.querySelector("#fnc").value.trim().slice(0, 40); if (v && !(f.fn || []).includes(v)) setFn([...(f.fn || []), v]); };
+  const ap = main.querySelector("[data-ap]");
+  if (ap) ap.onclick = () => { edit({ op: "approve", file_id: f.id, approved: !f.ap }); toast(f.ap ? "Approval taken back" : "👍 Approved"); render(); };
+  const vw = main.querySelector("[data-vw]");
+  if (vw) vw.onclick = () => { view.vert = view.vert === f.id ? null : f.id; unload($("#vid")); loadVideo(clip(f.id)); render(); };
+  main.querySelectorAll("[data-vt]").forEach(b => b.onclick = () => {
+    const d = b.dataset.vt;
+    if (d === "discard" && !confirm("Throw the vertical away? The horizontal one goes out again.")) return;
+    if (d === "discard") view.vert = null;
+    edit({ op: "vertical", do: d, file_ids: [f.id] });
+    toast({ make: "📱 The laptop makes the vertical", approve: "📱 Vertical approved — it goes out instead",
+            unapprove: "Vertical approval taken back", discard: "🗑 Vertical thrown away" }[d]); render();
+  });
+}
+
+// ── 💧 Watermark queue (DAN-350): the laptop's watermark panel — it renders, the phone watches and steers ──
+const wmqOps = () => sent.concat(queue).filter(o => o.op === "wm_queue");
+const wmqAsked = (d, fid) => wmqOps().some(o => o.do === d && (!fid || o.file_id === fid));
+function wmqPaused() {                 // a ⏸ / ▶ tapped here wins until the laptop's copy has it
+  let p = !!snap.wmq?.paused;
+  for (const o of wmqOps()) if (o.do === "pause") p = !!o.paused;
+  return p;
+}
+const ago = iso => { const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60e3)); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+// ── ⚙ The laptop's general settings (DAN-359): DM wording, payment methods, story
+// style, watermark look, standard LUTs, speed, local copies, voice. Tokens and
+// folder paths stay on the laptop (paths are shown, not changed).
+function settingsNow() {
+  const out = { ...(snap.settings || {}) };
+  for (const o of sent.concat(queue)) if (o.op === "settings") Object.assign(out, o.set);
+  return out;
+}
+const jsonOr = (v, d) => { try { const x = JSON.parse(v || ""); return x ?? d; } catch { return d; } };
+function renderSettings(main) {
+  $("#title").textContent = "⚙ Settings";
+  if (!view.form) view.form = { ...settingsNow() };
+  const f = view.form, orig = settingsNow(), L = LIB || {};
+  const lbl = t => `<div class="lbl bv-label" style="font-size:11px;margin:10px 0 4px">${t}</div>`;
+  const txt = (k, ph = "", rows = 0) => rows ? `<textarea data-gk="${k}" rows="${rows}" placeholder="${esc(ph)}">${esc(f[k] || "")}</textarea>`
+    : `<input data-gk="${k}" value="${esc(f[k] || "")}" placeholder="${esc(ph)}">`;
+  const tog = (k, label, onWhen = v => v === "1") => `<label class="row" style="margin:6px 0"><input type="checkbox" data-gt="${k}" ${onWhen(f[k]) ? "checked" : ""} style="width:auto"><span>${label}</span></label>`;
+  const sup = jsonOr(f.support_methods, []), blocks = jsonOr(f.message_blocks, []), phr = jsonOr(f.role_footage_phrases, {});
+  const luts = jsonOr(f.camera_luts, []);
+  const lutSel = (id, cur) => `<select data-glut="${id}" style="flex:2"><option value="">— none —</option>${[...new Set([...(snap.luts || []), ...(cur ? [cur] : [])])]
+    .map(n => `<option value="${esc(n)}" ${n === cur ? "selected" : ""}>🎞 ${esc(n)}</option>`).join("")}</select>`;
+  const changed = Object.keys(f).filter(k => (f[k] ?? "") !== (orig[k] ?? ""));
+  const ro = snap.settings_ro || {};
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <details class="section" open><summary class="t">💬 DM wording</summary>
+      ${lbl("Message — placeholders {name} {links} {event}")}${txt("dm_template", "", 5)}
+      ${lbl("Hand-off block — when someone forwards clips for a dancer you can't reach")}${txt("dm_relay_template", "", 3)}
+      ${lbl("Event message")}${txt("dm_event_template", "", 3)}
+      ${blocks.length ? lbl("Message blocks") + blocks.map((b, i) => `<div class="here" style="padding:8px;margin-bottom:6px">
+        <label class="row"><input type="checkbox" data-gb="${i}" ${b.on ? "checked" : ""} style="width:auto"><span class="t">${esc(b.label || b.key)}</span></label>
+        <textarea data-gbt="${i}" rows="2">${esc(b.text || "")}</textarea></div>`).join("") : ""}
+      ${Object.keys(phr).length ? lbl("{footage} per role") + Object.entries(phr).map(([r, v]) => `<div class="row" style="margin-bottom:4px">
+        <span class="muted" style="width:90px;flex:none">${esc(r)}</span><input data-gp="${esc(r)}" value="${esc(v)}" style="flex:1"></div>`).join("") : ""}</details>
+    <details class="section"><summary class="t">💛 Support ask</summary>
+      ${tog("dm_support_enabled", "Add the support ask to DMs")}
+      ${lbl("Payment methods — only filled-in ones are mentioned")}
+      ${sup.map((m, i) => `<div class="row" style="margin-bottom:4px"><input data-gsl="${i}" value="${esc(m.label || "")}" placeholder="TWINT" style="flex:1">
+        <input data-gsv="${i}" value="${esc(m.value || "")}" placeholder="+41…" style="flex:2"><button data-gsx="${i}" style="flex:none">✕</button></div>`).join("")}
+      <button id="gsadd">＋ Method</button>
+      ${lbl("Wording (unpaid events) — {support} = the methods")}${txt("dm_support_template", "", 3)}
+      ${lbl("Wording (paid events)")}${txt("dm_support_paid_template", "", 3)}</details>
+    <details class="section"><summary class="t">📣 Story & captions</summary>
+      ${lbl("✍ My style — rules for every story text and caption")}${txt("story_instructions", "Max 3 lines. Always thank the orga.", 3)}
+      ${lbl("Ollama model")}${txt("story_model", "qwen2.5:7b")}
+      ${lbl("Caption credit")}${txt("caption_credit")}${lbl("Caption hashtags")}${txt("caption_hashtags", "", 2)}</details>
+    <details class="section"><summary class="t">💧 Watermark</summary>
+      ${tog("auto_watermark", "Watermark new clips by themselves")}
+      <div class="grid2"><div>${lbl("Position")}<select data-gk="watermark_position">${(L.WM_POSITIONS || ["top-left", "top-right", "bottom-left", "bottom-right"])
+        .map(p => `<option ${p === f.watermark_position ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>
+        <div>${lbl("Opacity (0–1)")}<input data-gk="watermark_opacity" type="number" step="0.05" min="0" max="1" value="${esc(f.watermark_opacity || "")}"></div>
+        <div>${lbl("Margin (px)")}<input data-gk="watermark_margin" type="number" value="${esc(f.watermark_margin || "")}"></div>
+        <div>${lbl("Reference width (px)")}<input data-gk="watermark_reference_width" type="number" value="${esc(f.watermark_reference_width || "")}"></div></div>
+      ${lbl("Event logo size (× my watermark)")}<input data-gk="watermark2_scale" type="number" step="0.05" value="${esc(f.watermark2_scale || "")}">
+      <div class="muted" style="margin-top:4px">The watermark PNG itself: ${esc(ro.watermark_png || "—")} (changed on the laptop)</div></details>
+    <details class="section"><summary class="t">🎞 Standard LUTs for new events</summary>
+      <div class="muted">A rule's text in the file name or camera (e.g. DJI) picks its LUT; the first hit wins.</div>
+      ${luts.map((r, i) => `<div class="row" style="margin-top:6px"><input data-glm="${i}" value="${esc(r.match || "")}" placeholder="DJI" style="flex:1">
+        ${lutSel(i, r.lut || "")}<button data-glx="${i}" style="flex:none">✕</button></div>`).join("")}
+      <button id="gladd" style="margin-top:6px">＋ Rule</button>
+      ${lbl("No rule matched → (the Pixel / HLG one)")}<div class="row">${lutSel("default", f.default_lut || "")}</div></details>
+    <details class="section"><summary class="t">⚡ Speed & copies</summary>
+      ${tog("gpu_overnight", "Heavy GPU work overnight", v => v !== "0")}${tog("battery_saver", "Battery saver on battery", v => v !== "0")}
+      ${tog("pcloud_background", "pCloud uploads in the background", v => v !== "0")}${tog("hevc_archive", "HEVC archive copies", v => v !== "0")}
+      <div class="grid2"><div>${lbl("Local budget (GB)")}<input data-gk="local_budget_gb" type="number" value="${esc(f.local_budget_gb || "")}"></div>
+        <div>${lbl("Free events not opened for (days)")}<input data-gk="local_idle_days" type="number" value="${esc(f.local_idle_days || "")}"></div>
+        <div>${lbl("Keep free (GB)")}<input data-gk="local_min_free_gb" type="number" value="${esc(f.local_min_free_gb || "")}"></div></div></details>
+    <details class="section"><summary class="t">🎙 Voice</summary>
+      ${lbl("Whisper model")}${txt("transcribe_model")}${lbl("Language")}${txt("transcribe_language", "auto")}
+      ${tog("voice_tags_auto", "Voice tags by themselves")}</details>
+    <details class="section"><summary class="t">📁 Folders (laptop only)</summary>
+      ${Object.entries(ro).map(([k, v]) => `<div class="muted" style="font-size:12px;word-break:break-all"><b>${esc(k)}</b>: ${esc(v || "—")}</div>`).join("")}
+      <div class="muted" style="margin-top:4px">Folders, pCloud / Notion / Jira tokens stay on the laptop.</div></details>
+    <button class="accent" id="gsave" style="width:100%;margin-top:14px;position:sticky;bottom:8px" ${changed.length ? "" : "disabled"}>${changed.length ? `Save ${changed.length} change(s)` : "Nothing changed"}</button>`;
+  const upd = () => { const n = Object.keys(f).filter(k => (f[k] ?? "") !== (orig[k] ?? "")).length;
+    $("#gsave").disabled = !n; $("#gsave").textContent = n ? `Save ${n} change(s)` : "Nothing changed"; };
+  const redraw = () => { const y = scrollY, open = [...main.querySelectorAll("details")].map(d => d.open);
+    renderSettings(main); main.querySelectorAll("details").forEach((d, i) => d.open = open[i]); scrollTo(0, y); };
+  main.querySelectorAll("[data-gk]").forEach(el => el.oninput = el.onchange = () => { f[el.dataset.gk] = el.value; upd(); });
+  main.querySelectorAll("[data-gt]").forEach(el => el.onchange = () => { f[el.dataset.gt] = el.checked ? "1" : "0"; upd(); });
+  const setJ = (k, v) => { f[k] = JSON.stringify(v); upd(); };
+  main.querySelectorAll("[data-gb]").forEach(el => el.onchange = () => { blocks[+el.dataset.gb].on = el.checked; setJ("message_blocks", blocks); });
+  main.querySelectorAll("[data-gbt]").forEach(el => el.oninput = () => { blocks[+el.dataset.gbt].text = el.value; setJ("message_blocks", blocks); });
+  main.querySelectorAll("[data-gp]").forEach(el => el.oninput = () => { phr[el.dataset.gp] = el.value; setJ("role_footage_phrases", phr); });
+  main.querySelectorAll("[data-gsl]").forEach(el => el.oninput = () => { sup[+el.dataset.gsl].label = el.value; setJ("support_methods", sup); });
+  main.querySelectorAll("[data-gsv]").forEach(el => el.oninput = () => { sup[+el.dataset.gsv].value = el.value; setJ("support_methods", sup); });
+  main.querySelectorAll("[data-gsx]").forEach(b => b.onclick = () => { sup.splice(+b.dataset.gsx, 1); setJ("support_methods", sup); redraw(); });
+  $("#gsadd").onclick = () => { sup.push({ label: "", value: "" }); setJ("support_methods", sup); redraw(); };
+  main.querySelectorAll("[data-glut]").forEach(el => el.onchange = () => {
+    if (el.dataset.glut === "default") { f.default_lut = el.value; return upd(); }
+    luts[+el.dataset.glut].lut = el.value; setJ("camera_luts", luts); });
+  main.querySelectorAll("[data-glm]").forEach(el => el.oninput = () => { luts[+el.dataset.glm].match = el.value; setJ("camera_luts", luts); });
+  main.querySelectorAll("[data-glx]").forEach(b => b.onclick = () => { luts.splice(+b.dataset.glx, 1); setJ("camera_luts", luts); redraw(); });
+  $("#gladd").onclick = () => { luts.push({ match: "", lut: "" }); setJ("camera_luts", luts); redraw(); };
+  $("#gsave").onclick = () => {
+    const set = {}; for (const k of Object.keys(f)) if ((f[k] ?? "") !== (orig[k] ?? "")) set[k] = f[k];
+    if (!Object.keys(set).length) return;
+    edit({ op: "settings", set }); view.form = null;
+    toast("⚙ Saved — the laptop applies it" + (laptopOn() ? "" : " once it's on")); redraw();
+  };
+}
+
+// ── ⏱ Time (DAN-358): the laptop's clock in / out and entries. In / out count from
+// the tap here, also when the laptop gets the edit later.
+const timeOps = () => sent.concat(queue).filter(o => /^time_/.test(o.op));
+function timeNow() {                 // the running entry, with taps not in the laptop's copy yet
+  let cur = snap.time?.current ? { ...snap.time.current } : null;
+  for (const o of timeOps()) {
+    if (o.op === "time_in" && !cur) { const d = new Date(o.at); cur = { id: "new", started_at: `${dayOf(d)}T${hmOf(d)}:00`, pending: true }; }
+    if (o.op === "time_out") cur = null;
+  }
+  return cur;
+}
+const hm = sec => { sec = Math.max(0, Math.round(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h ? `${h} h ${pad2(m)}` : `${m} min`; };
+const since = iso => (Date.now() - new Date(iso)) / 1000;   // laptop local ISO and the phone's UTC both parse as instants here
+function timeLine() {
+  if (!snap.time) return "";
+  const cur = timeNow();
+  return `<button id="timb" style="width:100%;margin-bottom:8px">${cur ? `⏱ Clocked in · ${hm(since(cur.started_at))}` : `⏱ Time · today ${hm(snap.time.totals.today)}`}</button>`;
+}
+function renderTime(main) {
+  $("#title").textContent = "⏱ Time";
+  const t = snap.time || { entries: [], totals: {} }, cur = timeNow();
+  const gone = new Set(timeOps().filter(o => o.op === "time_delete").map(o => o.entry));
+  const edits = {};
+  for (const o of timeOps()) if (o.op === "time_edit") edits[o.entry] = { ...edits[o.entry], ...o };
+  const added = timeOps().filter(o => o.op === "time_manual").map(o => ({ id: "m" + o.ts, started_at: o.started_at, ended_at: o.ended_at,
+    seconds: (new Date(o.ended_at) - new Date(o.started_at)) / 1000, description: o.description, event_id: o.event_id, pending: true }));
+  const list = added.concat(t.entries).filter(e => !gone.has(e.id)).map(e => ({ ...e, ...(edits[e.id] || {}) }));
+  const evs = snap.events.filter(e => !evGone().has(e.id));
+  const evOpts = (cur0) => `<option value="">— no event —</option>${evs.map(e => `<option value="${esc(e.id)}" ${e.id === cur0 ? "selected" : ""}>${esc(e.short || e.name)} · ${esc(e.date)}</option>`).join("")}`;
+  const today = dayOf(new Date());
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <div class="here" style="margin-bottom:12px">${cur ? `<div class="t">⏱ Clocked in since ${esc((cur.started_at || "").slice(11, 16))} · ${hm(since(cur.started_at))}</div>
+      <input id="tmd" placeholder="What did you do?" style="margin-top:8px"><select id="tme" style="margin-top:6px">${evOpts(hereNow()?.event_id || "")}</select>
+      <button id="tmout" class="accent" style="width:100%;margin-top:8px">⏹ Clock out</button>`
+      : `<button id="tmin" class="accent" style="width:100%">▶ Clock in</button>`}</div>
+    <div class="grid2"><div class="pill">Today ${hm(t.totals.today)}</div><div class="pill">This week ${hm(t.totals.week)}</div></div>
+    <details class="section"><summary class="muted">＋ Add time by hand</summary>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
+        <input id="tad" type="date" value="${today}"><div class="row"><input id="taf" type="time" value="14:00"><span class="muted">→</span><input id="tat" type="time" value="16:00"></div>
+        <input id="tadesc" placeholder="What did you do?"><select id="tae">${evOpts("")}</select>
+        <button id="taadd">＋ Add</button></div></details>
+    <div class="section"><div class="lbl">Recent</div><div class="list">${list.map(e => `<div data-te="${esc(e.id)}"><div class="grow">
+        <div class="t">${esc(e.description || "—")}${e.pending ? " ⏳" : ""}</div>
+        <div class="muted">${esc((e.started_at || "").slice(0, 10))} ${esc((e.started_at || "").slice(11, 16))}–${esc((e.ended_at || "").slice(11, 16))} · ${hm(e.seconds)}${
+          e.event_id ? " · " + esc(evName(e.event_id)) : ""}</div></div>
+        ${e.pending ? "" : `<button data-tedit="${esc(e.id)}" style="flex:none">✎</button><button data-tdel="${esc(e.id)}" style="flex:none">🗑</button>`}</div>
+        ${view.tedit === e.id ? `<div class="here" style="padding:8px"><input data-tdesc value="${esc(e.description || "")}" placeholder="What did you do?">
+          <select data-tev style="margin-top:6px">${evOpts(e.event_id || "")}</select>
+          <div class="row" style="margin-top:6px"><input data-tmin type="number" min="0" value="${Math.round((e.seconds || 0) / 60)}" style="width:90px"><span class="muted">min</span>
+            <button data-tsave="${esc(e.id)}" class="accent" style="flex:1">✓ Save</button></div></div>` : ""}`).join("")
+        || `<div class="muted">Nothing logged yet</div>`}</div></div>`;
+  const redraw = () => { const y = scrollY; renderTime(main); scrollTo(0, y); };
+  if ($("#tmin")) $("#tmin").onclick = () => { edit({ op: "time_in", at: new Date().toISOString() }); toast("▶ Clocked in"); redraw(); };
+  if ($("#tmout")) $("#tmout").onclick = () => {
+    edit({ op: "time_out", at: new Date().toISOString(), description: $("#tmd").value.trim(), event_id: $("#tme").value || null });
+    toast("⏹ Clocked out"); redraw(); };
+  $("#taadd").onclick = () => {
+    const d = $("#tad").value, f = $("#taf").value, to = $("#tat").value;
+    if (!d || !f || !to) return toast("Day, from and to, please");
+    const st = `${d}T${f}:00`; let en = `${d}T${to}:00`;
+    if (en <= st) { const n = new Date(d + "T12:00:00"); n.setDate(n.getDate() + 1); en = `${dayOf(n)}T${to}:00`; }   // past midnight
+    edit({ op: "time_manual", started_at: st, ended_at: en, description: $("#tadesc").value.trim(), event_id: $("#tae").value || null });
+    toast("＋ Added"); redraw(); };
+  main.querySelectorAll("[data-tedit]").forEach(b => b.onclick = () => { view.tedit = view.tedit === b.dataset.tedit ? null : b.dataset.tedit; redraw(); });
+  main.querySelectorAll("[data-tdel]").forEach(b => b.onclick = () => { if (!confirm("Delete this entry?")) return;
+    edit({ op: "time_delete", entry: b.dataset.tdel }); toast("🗑 Deleted"); redraw(); });
+  main.querySelectorAll("[data-tsave]").forEach(b => b.onclick = () => {
+    const box = b.closest(".here");
+    edit({ op: "time_edit", entry: b.dataset.tsave, description: box.querySelector("[data-tdesc]").value.trim(),
+           event_id: box.querySelector("[data-tev]").value || null, seconds: Math.max(0, +box.querySelector("[data-tmin]").value || 0) * 60 });
+    view.tedit = null; toast("✓ Saved"); redraw(); });
+}
+
+// ── 📖 Story step + blog draft (DAN-357): the laptop's Story screen. ✨ writing,
+// the 🔗 preview link, the 🖼 image and the 📝 blog draft are made on the laptop
+// (local AI, pCloud); the phone shows them with the next copy.
+function storyOf(ev) {
+  const st = { tag: "", feeling: "", text: "", link: "", posted: "", linktree: "", ...(ev.story || {}) };
+  for (const o of sent.concat(queue)) {
+    if (o.op !== "story" || o.event_id !== ev.id) continue;
+    for (const k of ["tag", "feeling", "text"]) if (k in o) st[k] = k === "tag" && o.tag ? "@" + o.tag.replace(/^@/, "") : o[k];
+    if ("posted" in o) st.posted = o.posted ? (o.ts || "now") : "";
+    if ("linktree" in o) st.linktree = o.linktree ? (o.ts || "now") : "";
+  }
+  return st;
+}
+const storyJob = (eid, k) => {
+  const j = snap.story_jobs?.[eid]?.[k] || null;
+  const asked = sent.concat(queue).filter(o => o.op === "story_do" && o.event_id === eid && o.do === k).pop();
+  return asked && (!j || asked.ts > j.at) ? { busy: true, err: "", waiting: true } : j;
+};
+const storyImgs = {};                  // event id → pCloud link of <phone>/story/<id>.jpg
+async function renderStory(main) {
+  const ev = snap.events.find(e => e.id === view.e);
+  if (!ev) return go({ name: "events" });
+  const st = storyOf(ev), feeling = st.feeling || ev.notes || "";
+  $("#title").textContent = "📖 " + (ev.short || ev.name);
+  const job = k => storyJob(ev.id, k);
+  const busyTxt = (k, idle, running) => { const j = job(k); return j?.busy ? (j.waiting && !laptopOn() ? "⏳ once the laptop is on" : running) : idle; };
+  const err = k => job(k)?.err ? `<div class="err">${esc(job(k).err)}</div>` : "";
+  const lbl = t => `<div class="lbl bv-label" style="font-size:11px;margin-bottom:4px">${t}</div>`;
+  const blog = job("blog");
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <div class="section">${lbl("1 · Your notes — the AI picks the best bits")}
+      <textarea id="stf" rows="4" placeholder="insane energy, crazy final, thank you orga">${esc(feeling)}</textarea>
+      <div class="row" style="margin-top:6px"><input id="stt" placeholder="@event_instagram" value="${esc(st.tag)}" style="flex:1">
+        <button id="stgen" class="accent" style="flex:none" ${job("generate")?.busy ? "disabled" : ""}>${busyTxt("generate", st.text ? "✨ Write again" : "✨ Write", "Writing…")}</button></div>
+      ${err("generate")}</div>
+    <div class="section">${lbl("3 · Story text")}
+      <textarea id="stx" rows="5" placeholder="✨ Write makes it — or type your own">${esc(st.text)}</textarea>
+      <div class="row" style="margin-top:6px"><button id="stxs" style="flex:1" disabled>✓ Save text</button><button id="stxc" style="flex:1" ${st.text ? "" : "disabled"}>📋 Copy</button></div></div>
+    <div class="section">${lbl("4 · 🔗 Preview link — the event's watermarked folder")}
+      ${st.link ? `<div class="row"><a href="${esc(st.link)}" target="_blank" style="color:var(--teal);word-break:break-all;flex:1">${esc(st.link)}</a>
+          <button id="stlc" style="flex:none">Copy</button></div>
+        <div class="muted" style="color:${st.dl_off ? "var(--teal)" : "var(--amber)"}">${st.dl_off ? "✓ Downloads off on pCloud" : "⚠ Downloads may be on — check the link on pCloud"}</div>`
+        : `<button id="stlk" style="width:100%" ${job("link")?.busy ? "disabled" : ""}>${busyTxt("link", "🔗 Make the preview link", "Making the link…")}</button>`}
+      ${err("link")}</div>
+    <div class="section">${lbl("5 · 🖼 Story image — from your best-rated clip")}
+      <div id="stimg" class="muted">${job("image")?.at && !job("image").busy && !job("image").err ? "Loading…" : "No image yet"}</div>
+      <button id="stim" style="width:100%;margin-top:6px" ${job("image")?.busy ? "disabled" : ""}>${busyTxt("image", job("image")?.at ? "🖼 New image" : "🖼 Make the image", "Making the image…")}</button>
+      ${err("image")}</div>
+    <div class="section grid2">
+      <button id="stpo" class="${st.posted ? "on" : "accent"}">${st.posted ? "✓ Posted " + esc(String(st.posted).slice(0, 10)) : "✓ Story posted"}</button>
+      <button id="stlt" class="${st.linktree ? "on" : ""}" ${st.link ? "" : "disabled"}>${st.linktree ? "🌳 On the Linktree ✓" : "🌳 Added to the Linktree"}</button></div>
+    <div class="section" style="margin-top:22px">${lbl("📝 Blog draft — written from the event notes")}
+      <button id="stbl" style="width:100%" ${blog?.busy ? "disabled" : ""}>${busyTxt("blog", blog?.text ? "📝 Write again" : "📝 Write a blog draft", "Writing the draft… (a few minutes)")}</button>
+      ${err("blog")}
+      ${blog?.text ? `<div style="white-space:pre-wrap;font-size:14px;margin-top:8px">${esc(blog.text)}</div><button id="stblc" style="margin-top:6px">📋 Copy the draft</button>` : ""}
+      <div class="muted" style="font-size:12px;margin-top:4px">The laptop also saves it in the event's notes/ folder.</div></div>`;
+  const op = (o, msg) => { edit({ op: "story", event_id: ev.id, ...o }); if (msg) toast(msg); };
+  const doIt = (k, msg) => { edit({ op: "story_do", event_id: ev.id, do: k }); toast(msg + (laptopOn() ? "" : " — once the laptop is on")); renderStory(main); };
+  $("#stf").onchange = e => op({ feeling: e.target.value });
+  $("#stt").onchange = e => op({ tag: e.target.value.trim() });
+  $("#stgen").onclick = () => {
+    const f = $("#stf").value.trim(); if (!f) return toast("Write a few words first");
+    if (f !== feeling) op({ feeling: f }); doIt("generate", "✨ The laptop writes it");
+  };
+  $("#stx").oninput = e => { $("#stxs").disabled = e.target.value === st.text; };
+  $("#stxs").onclick = () => { op({ text: $("#stx").value }, "Saved ✓"); renderStory(main); };
+  const copy = async t => toast(await copyText(t) ? "Copied ✓" : "Couldn't copy");
+  $("#stxc").onclick = () => copy($("#stx").value);
+  if ($("#stlc")) $("#stlc").onclick = () => copy(st.link);
+  if ($("#stlk")) $("#stlk").onclick = () => doIt("link", "🔗 The laptop makes the link");
+  $("#stim").onclick = () => { delete storyImgs[ev.id]; doIt("image", "🖼 The laptop makes the image"); };
+  $("#stpo").onclick = () => { op({ posted: !st.posted }, st.posted ? "↩ Not posted" : "✓ Posted"); renderStory(main); };
+  $("#stlt").onclick = () => { op({ linktree: !st.linktree }); renderStory(main); };
+  $("#stbl").onclick = () => doIt("blog", "📝 The laptop writes the draft");
+  if ($("#stblc")) $("#stblc").onclick = () => copy(blog.text);
+  // the image the laptop put in <phone>/story/ — straight from pCloud
+  const ij = job("image");
+  if (ij?.at && !ij.busy && !ij.err) {
+    try {
+      const url = storyImgs[ev.id] || (storyImgs[ev.id] = await fileUrl(cfg.folder + "/story/" + ev.id + ".jpg") + "#" + ij.at);
+      const box = $("#stimg"); if (!box) return;
+      box.innerHTML = `<img src="${esc(url)}" style="width:100%;max-width:280px;border-radius:8px;display:block">
+        <a href="${esc(url.split("#")[0])}" download="${esc((ev.short || ev.name) + " story.jpg")}" style="color:var(--teal)">⬇ Save the image</a>`;
+    } catch (e) { const box = $("#stimg"); if (box) box.textContent = "Image not on pCloud yet"; }
+  }
+}
+
+// ── 📥 Inbox + ⏳ Not placed yet (DAN-355): the laptop's own lists, sorted from the phone ──
+// Inbox = new files in the pCloud phone / card folders; Not placed yet = clips the
+// intake couldn't put in an event by time. A sort is a pCloud MOVE the laptop makes.
+const inboxOps = () => sent.concat(queue).filter(o => /^(inbox_sort|intake_assign|intake_ignore|intake_delete)$/.test(o.op));
+const inboxGone = () => new Set(inboxOps().flatMap(o => o.ids || []));
+const inboxLeft = () => { const g = inboxGone(); return (snap.inbox?.files || []).filter(f => !g.has(f.id)); };
+const intakeLeft = () => { const g = inboxGone(); return (snap.intake?.waiting || []).filter(f => !g.has(f.id)); };
+const safeLeft = () => { const g = inboxGone(); return (snap.intake?.safe || []).filter(f => !g.has(f.id)); };
+const mb = b => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.round((b || 0) / 1e6) + " MB";
+function inboxLine() {
+  const n = inboxLeft().length + Math.max(0, (snap.inbox?.total || 0) - (snap.inbox?.files || []).length), w = intakeLeft().length;
+  if (!n && !w) return "";
+  return `<button id="inbb" style="width:100%;margin-bottom:8px">📥 ${n ? `Inbox · ${n}` : ""}${n && w ? " · " : ""}${w ? `⏳ ${w} not placed yet` : ""}</button>`;
+}
+function renderInbox(main) {
+  $("#title").textContent = "📥 Inbox";
+  const tab = view.tab || "inbox", sel = new Set(view.sel || []);
+  const ib = snap.inbox || {}, it = snap.intake || {};
+  const list = tab === "inbox" ? inboxLeft() : tab === "intake" ? intakeLeft() : safeLeft();
+  const evs = snap.events.filter(e => !evGone().has(e.id)).map(evShown).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const ev = snap.events.find(e => e.id === view.ev);
+  const opt = (v, cur, l) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
+  const day = x => x.day || (x.shot_local || "").slice(0, 10) || "unknown";
+  const when = x => (x.shot || x.shot_local || "").slice(11, 16);
+  const groups = {};
+  for (const x of list) (groups[day(x)] = groups[day(x)] || []).push(x);
+  const row = x => `<div><input type="checkbox" data-sel="${esc(x.id)}" ${sel.has(x.id) ? "checked" : ""} style="width:auto;flex:none">
+    <div class="grow" data-see="${esc(x.id)}"><div class="t">${x.kind === "video" || /\.(mp4|mov|mts|avi|mkv)$/i.test(x.name) ? "🎬" : "🖼"} ${esc(x.name)}</div>
+      <div class="muted">${when(x) ? esc(when(x)) + " · " : ""}${mb(x.size)}${x.where ? " · " + esc(x.where) : ""}${
+        x.sug ? " · 💡 " + esc(snap.events.find(e => e.id === x.sug.event_id)?.name || "") : x.suggest_name ? " · 💡 " + esc(x.suggest_name) : ""}${
+        x.copy ? " · ✓ copy in " + esc(x.copy.event) : ""}${x.event_name ? " · ✓ in " + esc(x.event_name) : ""}${x.sk ? " · 📸 " + esc(x.sk) : ""}</div></div></div>`;
+  const cats = ev ? (ev.categories || []).map(c => c.name).filter(Boolean) : [];
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <div class="tabs">${[["inbox", `📥 Inbox (${inboxLeft().length + Math.max(0, (ib.total || 0) - (ib.files || []).length)})`],
+      ["intake", `⏳ Not placed (${intakeLeft().length})`], ["safe", `🧹 Safe to delete (${safeLeft().length})`]]
+      .map(([k, l]) => `<button data-ibt="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+    ${!snap.inbox && !snap.intake ? `<div class="muted center">The laptop reads its lists within a minute — they come with the next copy.</div>` : ""}
+    ${(ib.jobs || []).filter(j => j.running || j.errors?.length).map(j => `<div class="muted">↻ moving ${j.done}/${j.total}${j.errors?.length ? " · ⚠ " + esc(j.errors[0]) : ""}</div>`).join("")}
+    ${tab === "inbox" && ib.total > (ib.files || []).length ? `<div class="muted" style="margin:6px 0">The newest ${(ib.files || []).length} of ${ib.total} — sorted ones make room for the next.</div>` : ""}
+    ${tab === "safe" ? `<div class="muted" style="margin:6px 0">These have a copy in an event already — the originals in the phone / card folders can go (pCloud trash, ~30 days). ${mb(it.safe_bytes)}.</div>
+      ${list.length ? `<button id="ibsafe" class="danger" style="width:100%">🗑 Delete the ${list.length} safe originals</button>` : ""}
+      <div class="list section">${list.map(x => `<div><div class="grow"><div class="t">${esc(x.name)}</div><div class="muted">${mb(x.size)}${x.event_name ? " · ✓ in " + esc(x.event_name) : ""}</div></div></div>`).join("")}</div>` : `
+    <div class="row" style="margin:6px 0"><button id="iball" style="flex:1">${list.length && list.every(x => sel.has(x.id)) ? "Select none" : `Select all ${list.length}`}</button>
+      ${list.some(x => x.sug || x.suggest_id) ? `<button id="ibsug" style="flex:1">💡 Suggested ones</button>` : ""}</div>
+    ${Object.entries(groups).map(([d, xs]) => `<div class="section"><div class="row"><div class="lbl" style="flex:1">${d === "unknown" ? "No date" : esc(dayLabel(d))} · ${xs.length}</div>
+      <button data-day="${esc(d)}" style="flex:none">Select day</button></div><div class="list">${xs.map(row).join("")}</div></div>`).join("")
+      || `<div class="muted center">${tab === "inbox" ? "Inbox empty 🎉" : "Everything placed 🎉"}</div>`}
+    ${sel.size ? `<div class="here" style="position:sticky;bottom:8px;margin-top:10px">
+      <div class="t" style="margin-bottom:6px">${sel.size} picked</div>
+      <select id="ibev">${opt("", view.ev || "", "→ which event?")}${evs.map(e => opt(e.id, view.ev || "", (e.short_name || e.name) + " · " + e.date)).join("")}</select>
+      ${tab === "inbox" && ev ? `<select id="ibcat" style="margin-top:6px">${opt("", view.cat || "", "no category")}${cats.map(c => opt(c, view.cat || "", c)).join("")}${
+        ["screenshots", "names", "setups"].map(r => opt("ref:" + r, view.cat || "", "📁 " + r)).join("")}</select>` : ""}
+      <div class="row" style="margin-top:6px"><button id="ibgo" class="accent" style="flex:1" ${view.ev ? "" : "disabled"}>→ Into the event</button>
+        ${tab === "inbox" ? `<button id="ibboth" style="flex:1" ${view.ev ? "" : "disabled"}>Event + private</button>` : ""}</div>
+      ${tab === "inbox" ? `<div class="row" style="margin-top:6px"><select id="ibpl" style="flex:1">${opt("", "", "🔒 Private (" + (ib.private_root || "") + ")")}${
+          (ib.places || []).map(p => opt(p, "", "🔒 " + p)).join("")}</select><button id="ibpriv" style="flex:none">Move</button></div>
+        <button id="ibtrash" class="danger" style="width:100%;margin-top:6px">🗑 pCloud trash</button>`
+        : `<button id="ibign" style="width:100%;margin-top:6px">🙈 Not Dancebigi — hide</button>`}</div>` : ""}`}
+    <div id="ibsee"></div>`;
+  const keep = () => { const y = scrollY; renderInbox(main); scrollTo(0, y); };
+  const setSel = ids => { view.sel = [...ids]; keep(); };
+  main.querySelectorAll("[data-ibt]").forEach(b => b.onclick = () => go({ ...view, tab: b.dataset.ibt, sel: [] }));
+  main.querySelectorAll("[data-sel]").forEach(c => c.onchange = () => { c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); setSel(sel); });
+  main.querySelectorAll("[data-day]").forEach(b => b.onclick = () => { groups[b.dataset.day].forEach(x => sel.add(x.id)); setSel(sel); });
+  if ($("#iball")) $("#iball").onclick = () => setSel(list.every(x => sel.has(x.id)) ? [] : list.map(x => x.id));
+  if ($("#ibsug")) $("#ibsug").onclick = () => {    // the laptop's guess by filming time: pick those, with their event
+    const s1 = list.filter(x => x.sug || x.suggest_id), e1 = s1[0].sug?.event_id || s1[0].suggest_id;
+    view.ev = e1; view.cat = s1[0].sug?.category || "";
+    setSel(s1.filter(x => (x.sug?.event_id || x.suggest_id) === e1).map(x => x.id)); };
+  if ($("#ibev")) $("#ibev").onchange = e => { view.ev = e.target.value; view.cat = ""; keep(); };
+  if ($("#ibcat")) $("#ibcat").onchange = e => { view.cat = e.target.value; };
+  const done = (msg) => { view.sel = []; toast(msg + (laptopOn() ? "" : " — once the laptop is on")); keep(); };
+  const sortOp = (action, extra = {}) => {
+    const toEv = action === "event" || action === "both", ref = toEv && (view.cat || "").startsWith("ref:") ? view.cat.slice(4) : null;
+    edit({ op: "inbox_sort", ids: [...sel], action, event_id: toEv ? view.ev : null,
+           category: toEv && !ref ? view.cat || null : null, ref_folder: ref, ...extra });
+  };
+  if ($("#ibgo")) $("#ibgo").onclick = () => {
+    const n = sel.size, name = evName(view.ev);
+    if (tab === "inbox") sortOp("event"); else edit({ op: "intake_assign", ids: [...sel], event_id: view.ev });
+    done(`→ ${n} into ${name}`);
+  };
+  if ($("#ibboth")) $("#ibboth").onclick = () => { const n = sel.size; sortOp("both"); done(`→ ${n} into ${evName(view.ev)} + private`); };
+  if ($("#ibpriv")) $("#ibpriv").onclick = () => { const n = sel.size, f = $("#ibpl").value;
+    sortOp("private", f ? { folder: f } : {}); done(`🔒 ${n} → ${f || "Private"}`); };
+  if ($("#ibtrash")) $("#ibtrash").onclick = () => { const n = sel.size; sortOp("trash"); done(`🗑 ${n} → pCloud trash`); };
+  if ($("#ibign")) $("#ibign").onclick = () => { const n = sel.size; edit({ op: "intake_ignore", ids: [...sel] }); done(`🙈 ${n} hidden`); };
+  if ($("#ibsafe")) $("#ibsafe").onclick = () => {
+    if (!confirm(`Delete ${list.length} originals that already have a copy in an event? They go to the pCloud trash (~30 days).`)) return;
+    edit({ op: "intake_delete", ids: list.map(x => x.id) }); toast("🗑 The laptop deletes them (only ones with a copy)"); keep(); };
+  // 👁 tap a name: the file from pCloud (by its file id), nothing stored
+  main.querySelectorAll("[data-see]").forEach(d => d.onclick = async () => {
+    const x = list.find(y => y.id === d.dataset.see), box = $("#ibsee");
+    if (!x?.ref || (x.source && x.source !== "pcloud")) return toast("This one is on the laptop — look at it there");
+    box.innerHTML = `<div class="muted center">Loading…</div>`;
+    try {
+      const j = await api("getfilelink", { fileid: x.ref }), url = "https://" + j.hosts[0] + j.path;
+      const vid = /\.(mp4|mov|m4v|webm)$/i.test(x.name);
+      box.innerHTML = `<div class="here" style="position:fixed;inset:10px;z-index:50;overflow:auto">
+        <div class="row"><div class="t" style="flex:1">${esc(x.name)}</div><button id="ibx" style="flex:none">✕</button></div>
+        ${vid ? `<video src="${url}" controls autoplay playsinline style="width:100%;max-height:75vh"></video>` : `<img src="${url}" style="width:100%">`}</div>`;
+      $("#ibx").onclick = () => box.innerHTML = "";
+    } catch (e) { box.innerHTML = ""; toast("pCloud: " + e.message); }
+  });
+}
+
+function wmqLine() {
+  const w = snap.wmq; if (!w) return "";
+  const waiting = Object.values(w.waiting || {}).reduce((a, b) => a + b, 0);
+  if (!w.now.length && !waiting && !w.n_errors && !wmqPaused()) return "";
+  return `<button id="wmqb" style="width:100%;margin-bottom:8px">${wmqPaused() ? "⏸ Watermarking paused" : w.now.length ? "💧 Rendering" : "💧 Queue"}${
+    waiting ? ` · ${waiting} waiting` : ""}${w.n_errors ? ` · ⚠ ${w.n_errors} failed` : ""}</button>`;
+}
+// ── ✨ Highlight (DAN-356) ── the recap of the battle: BattleVault's pick of
+// moments, reorder / swap / take out here, 🎬 render on the laptop, ▶ watch it
+// from pCloud. The phone never renders.
+function hlOps(eid) { return sent.concat(queue).filter(o => o.op === "highlight" && o.event_id === eid); }
+function hlState(eid) {
+  const h = (snap.hl || {})[eid] || null, ops = hlOps(eid);
+  let plan = h ? h.plan : [];
+  for (const o of ops) { if (o.do === "auto") plan = h ? h.plan : []; else if (o.plan) plan = o.plan; }
+  const asked = ops.some(o => o.do === "render") && !["queued", "rendering"].includes(h?.st);
+  return { h, plan, asked, mine: ops.some(o => o.plan) || (h && !h.auto) };
+}
+function hlLabel(eid) {
+  const { h, asked } = hlState(eid);
+  if (asked) return " · ⏳ asked";
+  if (!h) return "";
+  if (h.st === "rendering") return ` · ⏳ ${Math.round((h.pr || 0) * 100)}%`;
+  if (h.st === "queued") return " · ⏳ waiting";
+  if (h.st === "error") return " · ⚠";
+  return h.v ? (h.ch ? " · ▶ (changed)" : " · ▶ ready") : "";
+}
+function renderHighlight(main) {
+  const ev = snap.events.find(e => e.id === view.e);
+  if (!ev) return go({ name: "events" });
+  $("#title").textContent = "✨ " + (ev.short || ev.name);
+  const { h, plan, asked, mine } = hlState(ev.id);
+  const alts = (h?.alts || []).filter(a => !plan.some(m => m.fid === a.fid && Math.abs(m.t - a.t) < 3));
+  const mm = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  const who = m => { const f = snap.files.find(x => x.id === m.fid) ? clip(m.fid) : null;
+    return f ? (f.people?.length ? f.people.map(personName).join(" & ") : f.name) : "(clip gone)"; };
+  const where = m => { const f = snap.files.find(x => x.id === m.fid) ? clip(m.fid) : {}; return [f.cat, f.round].filter(Boolean).join(" "); };
+  const busy = h && ["queued", "rendering"].includes(h.st);
+  const secs = Math.round(plan.reduce((a, m) => a + (+m.len || 3), 0) + 3);
+  main.innerHTML = `${laptopLine()}
+    <div class="muted" style="margin-bottom:10px">${mine ? "Your pick" : "BattleVault's pick"} · ${plan.length} moments · ~${secs} s with the end card “Comment your name for your rounds”.</div>
+    ${busy ? `<div class="here" style="margin-bottom:10px">⏳ ${esc(h.msg || "Rendering")} · ${Math.round((h.pr || 0) * 100)}%</div>`
+      : asked ? `<div class="here" style="margin-bottom:10px">⏳ Asked — ${laptopOn() ? "the laptop starts it in a moment" : "the laptop renders it once it's on"}</div>`
+      : h?.st === "error" ? `<div class="here warn" style="margin-bottom:10px">⚠ ${esc(h.msg)}</div>` : ""}
+    <div class="row" style="margin-bottom:10px">
+      <button id="hlr" class="accent" style="flex:1" ${busy || asked || !plan.length ? "disabled" : ""}>🎬 ${h?.v ? "Render again" : "Render"}</button>
+      ${h?.v ? `<button id="hlw" style="flex:1">▶ Watch${h.ch ? " (older)" : ""}</button>` : ""}
+      ${h?.h ? `<button id="hlw2" title="The 16:9 version">🖥</button>` : ""}</div>
+    <div id="hlv"></div>
+    <div class="section"><div class="lbl">Moments · in this order</div><div class="list">${plan.map((m, i) => `<div>
+      <div class="grow"><div class="t">${i + 1}. ${esc(who(m))}</div><div class="muted">${esc([where(m), mm(m.t), m.why].filter(Boolean).join(" · "))}</div></div>
+      <button data-up="${i}" ${i ? "" : "disabled"}>↑</button><button data-sw="${i}" class="${view.sw === i ? "accent" : ""}">⇄</button><button data-x="${i}">✕</button></div>`).join("")
+      || `<div class="muted">No moments — ＋ add some</div>`}</div></div>
+    <button id="hla" style="width:100%;margin-bottom:8px" class="${view.sw === "add" ? "accent" : ""}">＋ Add a moment</button>
+    ${view.sw != null ? `<div class="section"><div class="lbl">${view.sw === "add" ? "Add" : `Swap ${view.sw + 1} for`} · best first</div><div class="list">${alts.map((a, k) => `<div data-alt="${k}">
+      <div class="grow"><div class="t">${esc(who(a))}</div><div class="muted">${esc([where(a), mm(a.t), a.why].filter(Boolean).join(" · "))}</div></div>
+      <span class="pill">${view.sw === "add" ? "＋" : "⇄"}</span></div>`).join("") || `<div class="muted">Nothing else to pick from</div>`}</div></div>` : ""}
+    ${mine ? `<button id="hlauto" style="width:100%;margin-top:8px">↺ Back to BattleVault's pick</button>` : ""}
+    <div class="muted section">The laptop renders (9:16, graded, watermark, on the beat) and puts it in the event's _Highlight folder on pCloud.</div>`;
+  const save = p => { edit({ op: "highlight", do: "save", event_id: ev.id, plan: p.map(m => ({ fid: m.fid, t: m.t, len: m.len, why: m.why || "" })) }); view.sw = null; render(); };
+  main.querySelectorAll("[data-up]").forEach(b => b.onclick = () => { const i = +b.dataset.up, p = [...plan]; [p[i - 1], p[i]] = [p[i], p[i - 1]]; save(p); });
+  main.querySelectorAll("[data-x]").forEach(b => b.onclick = () => save(plan.filter((_, k) => k !== +b.dataset.x)));
+  main.querySelectorAll("[data-sw]").forEach(b => b.onclick = () => { view.sw = view.sw === +b.dataset.sw ? null : +b.dataset.sw; render(); });
+  $("#hla").onclick = () => { view.sw = view.sw === "add" ? null : "add"; render(); };
+  main.querySelectorAll("[data-alt]").forEach(d => d.onclick = () => {
+    const a = alts[+d.dataset.alt], p = [...plan];
+    if (view.sw === "add") p.push(a); else p[view.sw] = a;
+    save(p);
+  });
+  if ($("#hlauto")) $("#hlauto").onclick = () => { if (confirm("Back to BattleVault's own pick?")) { edit({ op: "highlight", do: "auto", event_id: ev.id }); view.sw = null; render(); } };
+  $("#hlr").onclick = () => {
+    edit({ op: "highlight", do: "render", event_id: ev.id, ...(mine ? { plan: plan.map(m => ({ fid: m.fid, t: m.t, len: m.len, why: m.why || "" })) } : {}) });
+    toast("🎬 Asked the laptop to render" + (laptopOn() ? "" : " — once it's on")); render();
+  };
+  const watch = async path => {
+    const box = $("#hlv");
+    box.innerHTML = `<div class="muted">Loading from pCloud…</div>`;
+    try {
+      const url = await fileUrl(path);
+      box.innerHTML = `<video controls autoplay playsinline src="${esc(url)}" style="width:100%;max-height:70vh;background:#000;border-radius:10px;margin-bottom:10px"></video>`;
+    } catch (e) { box.innerHTML = `<div class="here warn">Can't stream it: ${esc(e.message)}</div>`; }
+  };
+  if ($("#hlw")) $("#hlw").onclick = () => watch(h.v);
+  if ($("#hlw2")) $("#hlw2").onclick = () => watch(h.h);
+}
+function renderWmQueue(main) {
+  $("#title").textContent = "💧 Watermark queue";
+  const w = snap.wmq || { now: [], next: [], waiting: {}, errors: [], n_errors: 0, done: 0 };
+  const paused = wmqPaused(), evn = id => { const e = snap.events.find(x => x.id === id); return e ? (e.short || e.name) : "another event"; };
+  const stopped = new Set(wmqOps().filter(o => o.do === "stop").map(o => o.event_id));
+  const out = new Set(wmqOps().filter(o => o.do === "remove").map(o => o.file_id));
+  const waiting = Object.entries(w.waiting || {}).sort((a, b) => b[1] - a[1]);
+  const errs = wmqAsked("clear") ? [] : w.errors;
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <button id="wqp" class="${paused ? "accent" : ""}" style="width:100%;margin-bottom:12px">${paused ? "▶ Resume watermarking" : "⏸ Pause watermarking"}</button>
+    ${paused ? `<div class="here warn" style="margin-bottom:12px">⏸ Paused — nothing new starts on the laptop until you resume.</div>` : ""}
+    <div class="section"><div class="lbl">Rendering now</div><div class="list">${w.now.map(n => `<div data-c="${esc(n.id)}" data-ce="${esc(n.e)}">
+      <div class="grow"><div class="t">${esc(n.name)}</div><div class="muted">${esc(evn(n.e))} · <span data-since="${esc(n.since || "")}">${n.since ? "since " + ago(n.since) : ""}</span></div></div>
+      <span class="pill">⏳</span></div>`).join("") || `<div class="muted">${laptopOn() ? "Nothing rendering" : "The laptop is off — renders start when it's on"}</div>`}</div></div>
+    <div class="section"><div class="lbl">Waiting · per event</div><div class="list">${waiting.map(([e, n]) => `<div>
+      <div class="grow"><div class="t">${esc(evn(e))}</div><div class="muted">${stopped.has(e) ? "⏹ stop asked" : `${n} clip${n === 1 ? "" : "s"} waiting`}</div></div>
+      ${stopped.has(e) ? "" : `<button data-stop="${esc(e)}" title="Take this event's waiting clips out (the one rendering finishes)">⏹ Stop</button>`}</div>`).join("")
+      || `<div class="muted">Nothing waiting</div>`}</div></div>
+    ${w.next.length ? `<div class="section"><div class="lbl">Next up</div><div class="list">${w.next.filter(n => !out.has(n.id)).map((n, k) => `<div>
+      <div class="grow"><div class="t">${k + 1}. ${esc(n.name)}</div><div class="muted">${esc(evn(n.e))}</div></div>
+      ${k ? `<button data-first="${esc(n.id)}" ${wmqAsked("first", n.id) ? "disabled" : ""} title="This clip first">⏫</button>` : ""}
+      <button data-out="${esc(n.id)}" title="Out of the queue">✕</button></div>`).join("")}</div></div>` : ""}
+    <div class="section"><div class="lbl">Failed${w.n_errors > errs.length && errs.length ? ` · showing ${errs.length} of ${w.n_errors}` : ""}</div>
+      ${errs.length ? `<div class="row" style="margin-bottom:8px"><button id="wqr" style="flex:1" ${wmqAsked("retry") ? "disabled" : ""}>↻ Try all again</button>
+        <button id="wqc" style="flex:1">✕ Forget all</button></div>` : ""}
+      <div class="list">${errs.map(n => `<div data-c="${esc(n.id)}" data-ce="${esc(n.e)}"><div class="grow"><div class="t">${esc(n.name)}</div>
+        <div class="muted">${esc(evn(n.e))} · ${esc(n.error)}</div></div><span class="pill warn">⚠</span></div>`).join("") || `<div class="muted">None 🎉</div>`}</div></div>
+    <div class="muted section">The laptop updates this list within ~15 s of a clip starting or finishing.</div>`;
+  const ask = (op, msg) => { edit({ op: "wm_queue", ...op }); toast(msg + (laptopOn() ? "" : " — once the laptop is on")); render(); };
+  $("#wqp").onclick = () => ask({ do: "pause", paused: !paused }, paused ? "▶ Resumed" : "⏸ Paused");
+  main.querySelectorAll("[data-stop]").forEach(b => b.onclick = () => {
+    if (confirm(`Stop watermarking ${evn(b.dataset.stop)}? The clip rendering now finishes; the waiting ones are taken out.`))
+      ask({ do: "stop", event_id: b.dataset.stop }, "⏹ Stopped");
+  });
+  main.querySelectorAll("[data-first]").forEach(b => b.onclick = () => ask({ do: "first", file_id: b.dataset.first }, "⏫ Next in line"));
+  main.querySelectorAll("[data-out]").forEach(b => b.onclick = () => ask({ do: "remove", file_id: b.dataset.out }, "✕ Taken out"));
+  if ($("#wqr")) $("#wqr").onclick = () => ask({ do: "retry" }, "↻ Back in the queue");
+  if ($("#wqc")) $("#wqc").onclick = () => ask({ do: "clear" }, "✕ Forgotten");
+  main.querySelectorAll("[data-c]").forEach(d => d.onclick = () => snap.files.some(f => f.id === d.dataset.c)
+    && go({ name: "clip", e: d.dataset.ce, id: d.dataset.c, list: [d.dataset.c], back: { ...view } }));
+  clearInterval(renderWmQueue.t);      // "since 3 min" keeps counting while you look
+  renderWmQueue.t = setInterval(() => {
+    const els = document.querySelectorAll("[data-since]");
+    if (view.name !== "wmq" || !els.length) return clearInterval(renderWmQueue.t);
+    els.forEach(el => el.dataset.since && (el.textContent = "since " + ago(el.dataset.since)));
+  }, 30e3);
 }
 
 // ── ⚙ Event settings (DAN-348): everything the laptop's settings form changes ──
@@ -1978,12 +2735,16 @@ function evShown(ev) {
   return out;
 }
 function renderEventSettings(main, bar) {
-  const ev = snap.events.find(e => e.id === view.e);
-  if (!ev || evGone().has(ev.id)) return go({ name: "events" });
+  const isNew = view.e === "new";      // ＋ New event (DAN-352): the same form, empty, with the standard LUTs
+  const ev = isNew ? { id: "new", set: {} } : snap.events.find(e => e.id === view.e);
+  if (!isNew && (!ev || evGone().has(ev.id))) return go({ name: "events" });
   if (!LIB?.settingsPatch) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
   const L = LIB;
   if (!view.form) {                    // opened: the form starts as the event is now
-    const now = evShown(ev);
+    const now = isNew ? { ...L.emptyEvent(dayOf(new Date())), location_lat: null, location_lon: null, backlog: false, done: false,
+        camera_luts: L.defaultCameraLuts(snap.luts, snap.lut_std?.camera_luts, snap.lut_std?.default_lut),
+        default_lut: snap.lut_std?.default_lut || "", wm2_layout: "", wm2: false, wm_override: {} }
+      : evShown(ev);
     view.orig = JSON.parse(JSON.stringify(now));
     view.form = JSON.parse(JSON.stringify(now));
     view.form.categories.forEach(c => c.was = c.name);
@@ -1992,7 +2753,7 @@ function renderEventSettings(main, bar) {
                 margin: now.wm_override.margin || "", wm2_scale: now.wm_override.wm2_scale || "", rerender: false };
   }
   const f = view.form, w = view.wm;
-  $("#title").textContent = "⚙ " + (f.short_name || f.name || "Event");
+  $("#title").textContent = isNew ? "＋ New event" : "⚙ " + (f.short_name || f.name || "Event");
   const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
   const lutSel = (id, cur, none) => `<select data-lut="${id}" ${f.watermark_enabled ? "" : "disabled"}>${opt("", cur, none)}${
     [...new Set([...(snap.luts || []), ...(cur ? [cur] : [])])].map(n => opt(n, cur, "🎞 " + n)).join("")}</select>`;
@@ -2000,7 +2761,7 @@ function renderEventSettings(main, bar) {
   const roundBtns = (rounds, attr) => [...new Set([...L.ROUNDS, ...rounds])].map(r =>
     `<button ${attr}="${esc(r)}" class="${rounds.includes(r) ? "on" : ""}">${esc(r)}${L.ROUNDS.includes(r) ? "" : " ✕"}</button>`).join("");
   const lbl = t => `<div class="lbl bv-label" style="font-size:11px;margin-bottom:4px">${t}</div>`;
-  const dirty = Object.keys(L.settingsPatch(view.orig, f)).length;
+  const dirty = isNew || Object.keys(L.settingsPatch(view.orig, f)).length;
   main.innerHTML = `${laptopLine()}${errorsLine()}
     <div class="section">${lbl("Type")}<div class="chips">
       <button data-type="event" class="${f.type === "event" ? "on" : ""}">🎬 Battle</button>
@@ -2020,7 +2781,7 @@ function renderEventSettings(main, bar) {
       <button id="tbadd">＋ ${f.time_blocks.length ? "Another day / time" : "When were you there?"}</button>
       <div class="muted" style="margin-top:4px">Clips, photos and screenshots from these times come into this event by themselves. Left earlier than arrived = after midnight.</div></div>
     <div class="section">${lbl("Event folder on disk")}<input data-k="folder_path" value="${esc(f.folder_path)}" placeholder="P:\\…">
-      <div class="muted">Changing name, code, date or place renames the pCloud folder on the laptop, as there.</div></div>
+      <div class="muted">${isNew ? "Empty = the laptop makes it under Events, named from code, date and place." : "Changing name, code, date or place renames the pCloud folder on the laptop, as there."}</div></div>
     <div class="section">${lbl("Where — studio, club or place")}
       <input data-k="location" list="evplaces" value="${esc(f.location)}" placeholder="OS Dance Studio, Hai Phong — or paste a Google Maps link">
       <datalist id="evplaces">${(snap.event_places || []).map(p => `<option value="${esc(p.label)}">`).join("")}</datalist>
@@ -2056,7 +2817,7 @@ function renderEventSettings(main, bar) {
       <div class="chips"><button id="cadd">＋ Add category</button>${L.QUICK_CATEGORIES.filter(q => !cats.some(c => c.toLowerCase() === q.toLowerCase()))
         .map(q => `<button data-cq="${esc(q)}">＋ ${esc(q)}</button>`).join("")}</div></div>` : ""}
     <div class="section">${lbl("📝 Notes — what I remember, how it felt")}<textarea data-k="notes" rows="4">${esc(f.notes)}</textarea></div>
-    <button class="accent" id="essave" style="width:100%;margin-top:14px" ${dirty ? "" : "disabled"}>${dirty ? "Save settings" : "Nothing changed"}</button>
+    ${isNew ? "" : `<button class="accent" id="essave" style="width:100%;margin-top:14px" ${dirty ? "" : "disabled"}>${dirty ? "Save settings" : "Nothing changed"}</button>`}
 
     <div class="section" style="margin-top:26px">${lbl("💧₂ Second watermark — the event's logo next to @dancebigi")}
       <div class="chips"><button data-wl="" class="${!w.layout ? "on" : ""}">None</button>
@@ -2071,15 +2832,16 @@ function renderEventSettings(main, bar) {
       ${w.layout ? `<div class="muted" style="margin-top:8px">Event logo size: ${w.wm2_scale === "" ? "general" : "×" + Number(w.wm2_scale).toFixed(2)}</div>
         <div class="row"><input id="wmsc" type="range" min="0.6" max="2.5" step="0.05" value="${esc(w.wm2_scale === "" ? 1.35 : w.wm2_scale)}" style="flex:1;padding:0">
           <button id="wmscg">general</button></div>` : ""}
-      <label class="row" style="margin-top:8px"><input type="checkbox" id="wmrr" ${w.rerender ? "checked" : ""} style="width:auto">
+      ${isNew ? "" : `<label class="row" style="margin-top:8px"><input type="checkbox" id="wmrr" ${w.rerender ? "checked" : ""} style="width:auto">
         <span>Redo the clips already watermarked (in place — sent links keep working)</span></label>
-      <button id="wmsave" style="width:100%;margin-top:8px" ${w.layout && !w.png && !ev.set?.wm2 ? "disabled" : ""}>💧 Save watermark</button></div>
+      <button id="wmsave" style="width:100%;margin-top:8px" ${w.layout && !w.png && !ev.set?.wm2 ? "disabled" : ""}>💧 Save watermark</button>`}</div>
+    ${isNew ? `<button class="accent" id="escreate" style="width:100%;margin-top:18px">＋ Create event</button>` : `
 
     <div class="section" style="margin-top:26px">${lbl("This event")}
       <div class="grid2"><button id="esdone">${f.done ? "↩ Not done" : "🏁 Done — sent out"}</button>
         <button id="esbl">${f.backlog ? "↩ Out of the backlog" : "📚 To the backlog"}</button>
         <button id="esarch">🗄 Archive</button><button id="esdel" class="danger">🗑 Delete event</button></div>
-      <div class="muted" style="margin-top:6px">Delete removes the event and its clip records from BattleVault (the files stay on pCloud), as on the laptop.</div></div>`;
+      <div class="muted" style="margin-top:6px">Delete removes the event and its clip records from BattleVault (the files stay on pCloud), as on the laptop.</div></div>`}`;
   const redraw = () => { const y = scrollY; renderEventSettings(main, bar); scrollTo(0, y); };
   // typing keeps the keyboard: text fields update the form without a redraw
   main.querySelectorAll("[data-k]").forEach(el => el.oninput = () => {
@@ -2087,6 +2849,7 @@ function renderEventSettings(main, bar) {
     if (el.dataset.k === "location") { const p = (snap.event_places || []).find(x => x.label === el.value);
       f.location_lat = p?.lat ?? null; f.location_lon = p?.lon ?? null; }
     const d = Object.keys(L.settingsPatch(view.orig, f)).length;
+    if (!$("#essave")) return;
     $("#essave").disabled = !d; $("#essave").textContent = d ? "Save settings" : "Nothing changed";
   });
   main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => { f.type = b.dataset.type; redraw(); });
@@ -2115,7 +2878,7 @@ function renderEventSettings(main, bar) {
   if ($("#brcadd")) $("#brcadd").onclick = () => { const v = $("#brc").value.trim();
     if (v && !f.bracket_structure.includes(v)) f.bracket_structure = [...f.bracket_structure, v]; redraw(); };
   main.querySelectorAll("[data-cn]").forEach(el => el.oninput = () => { f.categories[+el.dataset.cn].name = el.value;
-    $("#essave").disabled = false; $("#essave").textContent = "Save settings"; });
+    if (!$("#essave")) return; $("#essave").disabled = false; $("#essave").textContent = "Save settings"; });
   main.querySelectorAll("[data-cn]").forEach(el => el.onchange = redraw);
   main.querySelectorAll("[data-cx]").forEach(b => b.onclick = () => {
     const c = f.categories[+b.dataset.cx];
@@ -2138,7 +2901,20 @@ function renderEventSettings(main, bar) {
   if ($("#cadd")) $("#cadd").onclick = () => { f.categories.push({ name: "", rounds: [] }); redraw();
     main.querySelector(`[data-cn="${f.categories.length - 1}"]`)?.focus(); };
   main.querySelectorAll("[data-cq]").forEach(b => b.onclick = () => { f.categories.push({ name: b.dataset.cq, rounds: [] }); redraw(); });
-  $("#essave").onclick = () => {
+  if ($("#escreate")) $("#escreate").onclick = () => {
+    if (!f.name.trim() || !f.date) return toast("A new event needs a name and a date");
+    if (w.layout && !w.png) return toast("Pick the 2nd watermark's PNG, or set it to None");
+    const { id, wm2_layout, wm2, wm_override, done, backlog, location_lat, location_lon, ...form } = f;
+    form.categories = f.categories.filter(c => c.name.trim()).map(({ was, ...c }) => c);
+    if (location_lat != null) Object.assign(form, { location_lat, location_lon });
+    const wmOp = { layout: w.layout, png: w.png, position: w.position, margin: w.margin, wm2_scale: w.wm2_scale };
+    const temp_id = "new_ev" + Math.random().toString(36).slice(2, 10);
+    edit({ op: "event_new", temp_id, form, ...(w.layout || w.position || w.margin ? { wm2: wmOp } : {}) });
+    view.form = null;
+    toast("＋ " + f.name.trim() + " — the laptop makes it" + (laptopOn() ? "" : " once it's on"));
+    go({ name: "events" });
+  };
+  if ($("#essave")) $("#essave").onclick = () => {
     if (!f.name.trim()) return toast("The event needs a name");
     f.categories = f.categories.filter(c => c.name.trim());
     const set = L.settingsPatch(view.orig, f);
@@ -2159,6 +2935,7 @@ function renderEventSettings(main, bar) {
   $("#wmmar").oninput = e => { w.margin = e.target.value; };
   if ($("#wmsc")) { $("#wmsc").oninput = e => { w.wm2_scale = e.target.value; }; $("#wmsc").onchange = redraw;
     $("#wmscg").onclick = () => { w.wm2_scale = ""; redraw(); }; }
+  if (isNew) return;                  // a new event has no switches of its own yet
   $("#wmrr").onchange = e => { w.rerender = e.target.checked; };
   $("#wmsave").onclick = () => {
     edit({ op: "event_wm2", event_id: ev.id, layout: w.layout, png: w.layout ? w.png : "",
@@ -2266,8 +3043,10 @@ async function renderClip(main, bar) {
     </div>
     ${(w => `<div class="section"><div class="lbl">Watermark</div>
       <div class="${w.k === "err" ? "err" : "muted"}" style="font-size:13px;margin-bottom:6px">${esc(w.t)}</div>
-      <div class="chips">${w.k === "busy" ? "" : f.wm ? `<button data-wm="redo">↻ Redo</button>
-        <button data-wm="${f.ng ? "grade" : "raw"}">↻ Redo ${f.ng ? "with" : "without"} grade</button>` : `<button data-wm="new">💧 Watermark this clip</button>`}</div></div>`)(wmState(f))}`;
+      <div class="chips">${f.wq === "queued" && !wmqAsked("remove", f.id) ? `<button data-wq="first" ${wmqAsked("first", f.id) ? "disabled" : ""}>⏫ This clip first</button>
+        <button data-wq="remove">✕ Out of the queue</button>` : ""}${w.k === "busy" ? "" : f.wm ? `<button data-wm="redo">↻ Redo</button>
+        <button data-wm="${f.ng ? "grade" : "raw"}">↻ Redo ${f.ng ? "with" : "without"} grade</button>` : `<button data-wm="new">💧 Watermark this clip</button>`}</div></div>`)(wmState(f))}
+    ${reviewPanel(f)}`;
   bar.hidden = false;
   bar.innerHTML = `<button id="prev" ${i <= 0 ? "disabled" : ""}>‹ Prev</button>
     <button id="save" class="accent" ${view.pick.length && changed ? "" : "disabled"}>✓ Save name</button>
@@ -2323,6 +3102,11 @@ async function renderClip(main, bar) {
     if (k === "new") edit({ op: "watermark", event_id: f.e, file_ids: [f.id] });
     else edit({ op: "rewatermark", file_ids: [f.id], ...(k === "raw" ? { no_grade: true } : k === "grade" ? { no_grade: false } : {}) });
     toast("💧 Asked — the laptop renders it" + (laptopOn() ? "" : " once it's on")); render();
+  });
+  wireReview(f, main);
+  main.querySelectorAll("[data-wq]").forEach(b => b.onclick = () => {
+    edit({ op: "wm_queue", do: b.dataset.wq, file_id: f.id });
+    toast(b.dataset.wq === "first" ? "⏫ Next in line on the laptop" : "✕ Taken out of the queue"); render();
   });
   main.querySelectorAll("[data-r]").forEach(b => b.onclick = () => {
     const r = +b.dataset.r; edit({ op: "rate", file_id: f.id, rating: f.rating === r ? null : r }); render();
@@ -2792,8 +3576,9 @@ async function offPlay(f, list) {
 }
 function loadVideo(f) {
   flvControls(); qTag();
-  const list = sources(f);
-  if (offIds.has(f.id)) { offPlay(f, list).then(ok => { if (!ok && onClip(f)) loadVideo2(f, list); }); return; }
+  const vert = view.vert === f.id && f.wv;        // 📱 watching the vertical crop (DAN-351)
+  const list = sources(vert ? { ...f, pv: null, wm: f.wv, og: null } : f);
+  if (!vert && offIds.has(f.id)) { offPlay(f, list).then(ok => { if (!ok && onClip(f)) loadVideo2(f, list); }); return; }
   loadVideo2(f, list);
 }
 function loadVideo2(f, list) {
@@ -2831,10 +3616,10 @@ function newPerson(text) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(["clip", "send", "roles", "sort", "evset"].includes(view.name) && snap?.events.some(e => e.id === view.e) ? { name: "event", e: view.e, round: view.round }
+$("#back").onclick = () => go(["clip", "send", "roles", "sort", "evset", "story", "hl"].includes(view.name) && snap?.events.some(e => e.id === view.e) ? { name: "event", e: view.e, round: view.round }
   : view.name === "sendp" ? { name: "send", e: view.e }
   : view.name === "who" ? (view.back || { name: "people" })
-  : view.name === "notes" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
+  : view.name === "notes" || view.name === "wmq" || view.name === "inbox" || view.name === "time" || view.name === "gset" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
 $("#note").onclick = () => { if (noteHeld) { noteHeld = false; return; } if (view.name !== "notes") go({ name: "notes", back: { ...view } }); };
 // 🎙 hold 📝 anywhere = say a note about what's on screen (DAN-344); let go = saved
 let noteHeld = false;
