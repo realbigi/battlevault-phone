@@ -177,9 +177,10 @@ const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileSt
                               import("./lib/nameHandle.js"), import("./lib/categoryKinds.js"), import("./lib/personParts.js"),
                               import("./lib/dmReply.js"),       // 💬 DM replies (DAN-346)
                               import("./lib/eventSettings.js"),   // ⚙ event settings (DAN-348)
-                              import("./lib/personCard.js")])     // 📇 contact card (DAN-354)
-  .then(([dm, fs, ss, nh, ck, pp, dr, es, pc]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es, ...pc };
-    if (["send", "sendp", "roles", "replies", "events", "evset"].includes(view.name)) render(); })
+                              import("./lib/personCard.js"),     // 📇 contact card (DAN-354)
+                              import("./lib/analyticsFormat.js")])  // 📊 analytics (DAN-353)
+  .then(([dm, fs, ss, nh, ck, pp, dr, es, pc, af]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es, ...pc, ...af };
+    if (["send", "sendp", "roles", "replies", "events", "evset", "analytics"].includes(view.name)) render(); })
   .catch(e => console.warn("lib", e));
 
 function toast(t) {
@@ -595,6 +596,7 @@ function render() {
   if (view.name === "story") return renderStory(main);
   if (view.name === "time") return renderTime(main);
   if (view.name === "gset") return renderSettings(main);
+  if (view.name === "analytics") return renderAnalytics(main);
   if (view.name === "hl") return renderHighlight(main);
 }
 
@@ -639,8 +641,9 @@ function renderEvents(main) {
     ${repliesOpen().length ? `<button id="reps" class="accent" style="width:100%;margin-bottom:8px">💬 DM replies to confirm (${repliesOpen().length})</button>` : ""}
     <div class="row" style="margin-bottom:8px"><button id="np" style="flex:1">＋ New person</button>
       <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
-    <div class="row" style="margin-bottom:12px"><button id="nts" style="flex:2">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
+    <div class="row" style="margin-bottom:8px"><button id="nts" style="flex:2">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
       ${snap.settings ? `<button id="gset" style="flex:1">⚙ Settings</button>` : ""}</div>
+    ${snap.an ? `<button id="anl" style="width:100%;margin-bottom:12px">📊 This week: ${(snap.an.week?.named || 0)} named · ${(snap.an.week?.sent || 0)} sent · ${(snap.an.week?.posts || 0)} posts</button>` : ""}
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="row" style="margin-bottom:8px"><button id="nev" style="flex:1">＋ New event</button>
@@ -689,6 +692,7 @@ function renderEvents(main) {
   if ($("#inbb")) $("#inbb").onclick = () => go({ name: "inbox", tab: inboxLeft().length ? "inbox" : "intake", sel: [], back: { name: "events" } });
   $("#ppl").onclick = () => go({ name: "people" });
   $("#nts").onclick = () => go({ name: "notes", back: { name: "events" } });
+  if ($("#anl")) $("#anl").onclick = () => go({ name: "analytics" });
   wireHereCard();
 }
 
@@ -2566,6 +2570,67 @@ function wmqLine() {
   return `<button id="wmqb" style="width:100%;margin-bottom:8px">${wmqPaused() ? "⏸ Watermarking paused" : w.now.length ? "💧 Rendering" : "💧 Queue"}${
     waiting ? ` · ${waiting} waiting` : ""}${w.n_errors ? ` · ⚠ ${w.n_errors} failed` : ""}</button>`;
 }
+// ── 📊 Analytics (DAN-353): the laptop's screen, as the laptop last worked it out ──
+// Read-only and instant: it comes with the snapshot (snap.an), nothing is asked.
+function renderAnalytics(main) {
+  $("#title").textContent = "📊 Analytics";
+  const a = snap.an;
+  if (!a || !LIB) { main.innerHTML = `<div class="center muted">${a ? "Loading…" : "The laptop hasn't worked the numbers out yet."}</div>`; return; }
+  const W = a.week || {}, P = W.prev || {}, T = a.totals || {}, per = view.per || "year";
+  const stat = (l, v, sub) => `<div style="flex:1 1 30%;min-width:96px;padding:10px;background:var(--bg3);border-radius:var(--r)">
+    <div class="muted" style="font-size:11px">${esc(l)}</div><div style="font-family:var(--fh);font-weight:800;font-size:24px">${esc(String(v))}</div>
+    ${sub ? `<div class="muted" style="font-size:11px">${esc(sub)}</div>` : ""}</div>`;
+  const bars = (f, l) => { const rows = a.periods.week, max = Math.max(1, ...rows.map(r => r[f] || 0));
+    return `<div class="section"><div class="lbl">${esc(l)} per week</div><div style="display:flex;align-items:flex-end;gap:2px;height:56px;border-bottom:1px solid var(--border)">
+      ${rows.map((r, i) => `<div title="${esc(LIB.weekLabel(r.k))}: ${r[f] || 0}" style="flex:1;border-radius:4px 4px 0 0;min-height:${r[f] ? 2 : 0}px;height:${(r[f] || 0) / max * 100}%;background:${i === rows.length - 1 ? "var(--accent)" : "var(--teal)"}"></div>`).join("")}
+      </div><div class="muted" style="font-size:11px;display:flex"><span>${esc(LIB.weekLabel(rows[0]?.k))}</span><span style="margin-left:auto">this week: ${rows[rows.length - 1]?.[f] || 0}</span></div></div>`; };
+  const rows = [...(a.periods?.[per] || [])].reverse().filter(r => per !== "year" || r.events || r.videos || r.named || r.sent);
+  const lab = k => per === "week" ? LIB.weekLabel(k) : per === "month" ? LIB.monthLabel(k) : k;
+  const tr = a.travel || {};
+  const g = a.ig || {}, sg = v => v == null ? "—" : `${v > 0 ? "+" : ""}${v}`;
+  const post = m => `<div data-url="${esc(m.permalink || "")}"><div class="grow"><div class="t">${m.username && !view.igMine ? `@${esc(m.username)} · ` : ""}${esc((m.caption || "(no caption)").slice(0, 70))}</div>
+    <div class="muted">${esc((m.ts || "").slice(0, 10))}${m.clip ? ` · 🎬 ${esc(m.clip)}` : ""}${m.with ? ` · with @${esc(m.with.join(", @"))}` : ""}</div></div>
+    <span class="pill">${m.views != null ? `▶ ${m.views}` : `♥ ${m.likes || 0}`}</span></div>`;
+  const igTab = view.igTab || "best", igList = igTab === "best" ? g.best : igTab === "tagged" ? g.tagged?.latest : g.collabs?.latest;
+  const igHtml = !g.connected ? `<div class="section"><div class="lbl">Instagram</div><div class="muted">Connect it on the laptop: ⚙ Settings → 📊 Analytics.</div></div>`
+    : !g.synced ? `<div class="section"><div class="lbl">Instagram</div><div class="muted">${esc(g.error ? "⚠ " + g.error : "Reading Instagram for the first time…")}</div></div>`
+    : `<div class="section"><div class="lbl">Instagram · @${esc(g.username)}</div>
+      ${g.dead ? `<div class="here warn">⚠ Meta refused the token — make a new one on the laptop.</div>` : ""}
+      <div class="row" style="flex-wrap:wrap;gap:8px">${stat("Followers", (g.followers ?? 0).toLocaleString(), `this week ${sg(g.growth?.gained?.week)} · month ${sg(g.growth?.gained?.month)}`)}
+        ${stat("Your posts", g.own.posts, `${g.own.this_week} this week`)}${stat("Tagging you", g.tagged.posts, `${g.tagged.accounts} accounts`)}
+        ${stat("Collabs", g.collabs.mine_with_others + g.collabs.by_others)}${stat("Views", (g.own.views || 0).toLocaleString(), `♥ ${(g.own.likes || 0).toLocaleString()}`)}</div>
+      <div class="muted" style="font-size:11px;margin:6px 0">Follower history ${g.growth?.history_from ? `since ${esc(g.growth.history_from)}` : "starts with the first sync"} (Instagram keeps no past numbers).</div>
+      <div class="row" style="gap:6px;margin-bottom:6px">${[["best", "🏆 Best"], ["tagged", "🏷 Tagging you"], ["collabs", "🤝 Collabs"]].map(([k, l]) =>
+        `<button data-igt="${k}" class="${igTab === k ? "on" : ""}" style="flex:1">${l}</button>`).join("")}</div>
+      <div class="list">${(igList || []).map(post).join("") || `<div class="muted">None yet</div>`}</div></div>`;
+  main.innerHTML = `<div class="muted" style="margin-bottom:8px">As the laptop worked it out ${esc((a.at || "").replace("T", " ").slice(0, 16))}</div>
+    <div class="lbl">This week · since ${esc(LIB.weekLabel(W.start))}</div>
+    <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:6px">${LIB.OUTPUT.map(([k, l]) => stat(l, W[k] || 0, LIB.change(W[k] || 0, P[k] || 0))).join("")}</div>
+    ${LIB.OUTPUT.map(([k, l]) => bars(k, l)).join("")}
+    <div class="section"><div class="lbl">All time</div><div class="row" style="flex-wrap:wrap;gap:8px">
+      ${stat("Events", T.events, `+ ${T.shoots} shoots`)}${stat("Countries", T.countries, `${T.cities} cities`)}
+      ${stat("Dancers", T.dancers, "filmed")}${stat("Videos", (T.videos || 0).toLocaleString(), `+ ${T.photos} photos`)}
+      ${stat("Sent", (T.sent || 0).toLocaleString())}${stat("Posts", T.posts || 0)}</div>
+      ${T.no_place ? `<div class="muted" style="font-size:12px;margin-top:6px">${T.no_place} event(s) have no place yet — ⚙ event settings.</div>` : ""}</div>
+    ${igHtml}
+    <div class="section"><div class="row" style="gap:6px;margin-bottom:6px">${[["year", "Years"], ["month", "Months"], ["week", "Weeks"]].map(([k, l]) =>
+      `<button data-per="${k}" class="${per === k ? "on" : ""}" style="flex:1">${l}</button>`).join("")}</div>
+      <div class="list">${rows.map(r => `<div><div class="grow"><div class="t">${esc(lab(r.k))}</div>
+        <div class="muted">${r.events} events · ${r.countries} countries · ${r.dancers} dancers · ${r.videos} videos</div>
+        <div class="muted">${r.named} named · ${r.sent} sent · ${r.posts} posts${r.hours ? ` · ${r.hours} h` : ""}</div></div></div>`).join("")}</div></div>
+    <div class="section"><div class="lbl">Countries</div><div class="list">${(a.countries || []).map(c => `<div><div class="grow">
+      <div class="t">${esc(c.country)}</div><div class="muted">${esc(c.cities.join(", "))}</div></div><span class="pill">${c.events}</span></div>`).join("")
+      || `<div class="muted">No places yet</div>`}</div></div>
+    <div class="section"><div class="lbl">Travel${tr.set ? ` from ${esc(tr.home)} · one way · ${esc(LIB.fmtMin(tr.min))} · ${(tr.km || 0).toLocaleString()} km` : ""}</div>
+      ${tr.set ? "" : `<div class="here warn">Set your home base on the laptop: ⚙ Settings → 📊 Analytics.</div>`}
+      <div class="list">${(tr.rows || []).filter(r => r.mode).map(r => `<div><div class="grow"><div class="t">${esc(r.name)}</div>
+        <div class="muted">${esc(r.date)} · ${esc(r.city || r.place)}${r.from ? ` · from ${esc(r.from)}` : ""}</div></div>
+        <span class="pill">${r.mode === "home" ? "🏠 in town" : `${r.mode === "flight" ? "✈" : r.mode === "road" ? "🚗" : "📍"} ${esc(LIB.fmtMin(r.min))}`}</span></div>`).join("")}</div></div>`;
+  main.querySelectorAll("[data-per]").forEach(b => b.onclick = () => { view.per = b.dataset.per; render(); });
+  main.querySelectorAll("[data-igt]").forEach(b => b.onclick = () => { view.igTab = b.dataset.igt; view.igMine = b.dataset.igt === "best"; render(); });
+  main.querySelectorAll("[data-url]").forEach(d => d.onclick = () => { if (d.dataset.url) location.href = d.dataset.url; });   // the app hands instagram.com to Instagram
+}
+
 // ── ✨ Highlight (DAN-356) ── the recap of the battle: BattleVault's pick of
 // moments, reorder / swap / take out here, 🎬 render on the laptop, ▶ watch it
 // from pCloud. The phone never renders.
