@@ -278,17 +278,44 @@ async function readSnapshot() {
     throw e;
   }
 }
+// ⚡ note #24: one small folder listing first — the 2.9 MB snapshot is only fetched when it
+// changed, and then as snapshot.json.gz (~0.3 MB) when this app can unpack it (BVNative.getGz)
+// and the .gz carries the same "modified" stamp as the .json (the laptop gives both the same one).
+async function snapMeta() {
+  try {
+    const m = (await api("listfolder", { path: cfg.folder })).metadata.contents || [];
+    const f = n => m.find(e => e.name === n && !e.isfolder);
+    return { json: f("snapshot.json"), gz: f("snapshot.json.gz") };
+  } catch { return {}; }       // can't tell → read it the usual way
+}
 async function pull() {
-  const txt = await readSnapshot();
+  const m = await snapMeta();
+  const key = m.json ? [m.json.modified, m.json.size, m.json.hash].join("|") : null;
+  if (key && snap && key === LS("snapkey")) return false;        // nothing new since the last read
+  let txt = null;
+  if (m.json && m.gz && NATIVE?.getGz && cfg.tkind !== "auth" && m.gz.modified === m.json.modified) {
+    try { txt = await nativeCall("getGz", await fileUrl(cfg.folder + "/snapshot.json.gz")); JSON.parse(txt); }
+    catch { txt = null; }        // any trouble → the .json as before
+  }
+  if (txt === null) txt = await readSnapshot();
   snap = JSON.parse(txt);
   const c = await caches.open("bv-data");
   await c.put("snapshot", new Response(txt, { headers: { "content-type": "application/json" } }));
+  SS("snapkey", key);
   // edits the laptop has applied are in the snapshot now
   const done = new Set(snap.done || []);
   sent = sent.filter(o => !done.has(o.batch));
   SS("sent", sent);
+  return true;
 }
+// one upload at a time: two at once could both send the same queued edits (applied twice)
+let pushing = null;
 async function push() {
+  while (pushing) await pushing.catch(() => {});
+  pushing = pushOnce();
+  try { return await pushing; } finally { pushing = null; }
+}
+async function pushOnce() {
   if (!queue.length) return 0;
   const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: queue };
   const name = new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 6) + ".json";
@@ -296,7 +323,21 @@ async function push() {
   const n = queue.length;
   sent = sent.concat(queue.map(o => ({ ...o, batch: name })));
   queue = []; SS("queue", queue); SS("sent", sent);
+  watchApplied(name);
   return n;
+}
+// ⚡ note #24: after sending edits, look (cheaply) every 2.5 s for up to 40 s until the
+// laptop's copy includes them — so "saved on the laptop" shows without a ⟳.
+async function watchApplied(name) {
+  const me = watchApplied.n = (watchApplied.n || 0) + 1;
+  for (let i = 0; i < 16 && me === watchApplied.n; i++) {
+    await new Promise(r => setTimeout(r, 2500));
+    if (!navigator.onLine) return;
+    const before = snap?.at;
+    try { await pull(); } catch { continue; }
+    if (snap?.at !== before) redrawIfFree(before);
+    if ((snap?.done || []).includes(name)) return;
+  }
 }
 let loadError = "";
 // ⟳ by hand: ask the laptop for the newest copy and wait for it (~20 s while BattleVault is open)
@@ -328,8 +369,8 @@ async function sync(quiet) {
       toast("⏳ Asking the laptop for the newest copy…");
       $("#sync").textContent = "⏳";
       let fresh = false;
-      for (let i = 0; i < 9 && !fresh; i++) {          // up to ~45 s (the laptop checks every 15 s)
-        await new Promise(r => setTimeout(r, 5000));
+      for (let i = 0; i < 22 && !fresh; i++) {         // up to ~45 s; each look is a small listing (note #24)
+        await new Promise(r => setTimeout(r, 2000));
         await pull();
         fresh = snap?.at !== before;
       }
@@ -346,8 +387,11 @@ async function sync(quiet) {
     if (!quiet) toast(navigator.onLine ? "Sync: " + e.message : "Offline — edits stay on the phone");
   }
   $("#sync").disabled = false;
-  // never redraw under the user's fingers (search box, picked names) unless the data changed —
-  // and never while a name is half typed or a "same person? merge" question is open (DAN-337)
+  redrawIfFree(before);
+}
+// never redraw under the user's fingers (search box, picked names) unless the data changed —
+// and never while a name is half typed or a "same person? merge" question is open (DAN-337)
+function redrawIfFree(before) {
   const a = document.activeElement;
   const typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value || document.querySelector(".nb-o:not(:empty)");
   if (!typing && (!["clip", "person", "shot", "people", "who", "notes", "sendp", "roles", "sort"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
@@ -361,7 +405,7 @@ function edit(op) {
     && !(op.op === "rename" && o.op === "rename" && o.person === op.person));
   queue.push(op); SS("queue", queue);
   updateSyncBtn();
-  if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 4000); }
+  if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 2000); }   // note #24: was 4 s
 }
 function people() {
   const mine = sent.concat(queue);

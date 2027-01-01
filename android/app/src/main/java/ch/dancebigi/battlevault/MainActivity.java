@@ -23,6 +23,7 @@ import android.widget.FrameLayout;
 
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -35,6 +36,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.GZIPInputStream;
 
 /**
  * BattleVault on the phone.
@@ -61,6 +63,8 @@ public class MainActivity extends Activity {
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCb;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    /** 📲 The in-app update (note #23), while one runs. */
+    private Updater updater;
     /** Text shared to the app (DAN-324), until the page takes it. */
     private volatile String pendingShare;
 
@@ -119,12 +123,22 @@ public class MainActivity extends Activity {
         keepShare(getIntent());
         if (saved != null) web.restoreState(saved);
         else web.loadUrl(urlFor(getIntent()));
-        checkForUpdate();
+        if (Updater.ACTION_STATUS.equals(getIntent().getAction())) {   // the installer came back after Android closed us
+            updater = new Updater(this, APK, 0);
+            updater.onStatus(getIntent());
+        } else {
+            checkForUpdate();
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Updater.ACTION_STATUS.equals(intent.getAction())) {   // Android's installer reporting back
+            if (updater == null) updater = new Updater(this, APK, 0);
+            updater.onStatus(intent);
+            return;
+        }
         setIntent(intent);
         if (keepShare(intent)) {                 // page already open: hand it over now
             web.evaluateJavascript("(function(){if(window.__bvShare){var t=BVNative.takeShare();if(t)window.__bvShare(t)}})()", null);
@@ -161,6 +175,14 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (updater != null) updater.onResume();   // back from "allow installing updates"
+    }
+
+    void openOutsidePublic(Uri u) { openOutside(u); }
+
     private void openOutside(Uri u) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, u));
@@ -196,7 +218,11 @@ public class MainActivity extends Activity {
         public int version() { return BuildConfig.VERSION_CODE; }
 
         @JavascriptInterface
-        public void get(String id, String url) { send(id, url, null, null); }
+        public void get(String id, String url) { send(id, url, null, null, false); }
+
+        /** ⚡ note #24: a packed file (snapshot.json.gz, ~10× smaller), handed over unpacked as text. */
+        @JavascriptInterface
+        public void getGz(String id, String url) { send(id, url, null, null, true); }
 
         /** The page checks for this: this app serves <page>/__bvstream (DAN-330). */
         @JavascriptInterface
@@ -231,7 +257,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void upload(String id, String url, String filename, String text) { send(id, url, filename, text); }
+        public void upload(String id, String url, String filename, String text) { send(id, url, filename, text, false); }
     }
 
     /** Only pCloud, only https — the page can't use the app to reach anything else. */
@@ -245,7 +271,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void send(String id, String url, String filename, String text) {
+    private void send(String id, String url, String filename, String text, boolean gz) {
         pool.submit(() -> {
             int status = 0;
             String body;
@@ -269,6 +295,13 @@ public class MainActivity extends Activity {
                 }
                 status = c.getResponseCode();
                 InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                if (in != null && gz && status < 400) {
+                    BufferedInputStream b = new BufferedInputStream(in);
+                    b.mark(2);
+                    int m1 = b.read(), m2 = b.read();
+                    b.reset();
+                    in = (m1 == 0x1f && m2 == 0x8b) ? new GZIPInputStream(b, 65536) : b;   // already unpacked on the way: as it is
+                }
                 body = in == null ? "" : read(in);
             } catch (Exception e) {
                 body = String.valueOf(e.getMessage());
@@ -328,13 +361,30 @@ public class MainActivity extends Activity {
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(15000);
                 if (c.getResponseCode() != 200) return;
-                String tag = new JSONObject(read(c.getInputStream())).optString("tag_name", "");
+                JSONObject rel = new JSONObject(read(c.getInputStream()));
+                String tag = rel.optString("tag_name", "");
                 int latest = Integer.parseInt(tag.replaceAll("[^0-9]", ""));
                 if (latest <= BuildConfig.VERSION_CODE) return;
+                // this release's own file (not "latest", which may move on while downloading)
+                String url = APK;
+                long size = 0;
+                org.json.JSONArray assets = rel.optJSONArray("assets");
+                for (int i = 0; assets != null && i < assets.length(); i++) {
+                    JSONObject a = assets.getJSONObject(i);
+                    if ("battlevault.apk".equals(a.optString("name"))) {
+                        url = a.optString("browser_download_url", APK);
+                        size = a.optLong("size", 0);
+                    }
+                }
+                final String fUrl = url;
+                final long fSize = size;
                 runOnUiThread(() -> new AlertDialog.Builder(this)
                         .setTitle("New BattleVault app")
                         .setMessage("A newer version of the app is ready. Download and install it? Your sign-in and edits stay.")
-                        .setPositiveButton("Update", (d, w) -> openOutside(Uri.parse(APK)))
+                        .setPositiveButton("Update", (d, w) -> {
+                            updater = new Updater(this, fUrl, fSize);
+                            updater.start();
+                        })
                         .setNegativeButton("Later", null)
                         .show());
             } catch (Exception ignored) { }

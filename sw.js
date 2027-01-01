@@ -1,6 +1,6 @@
 // App shell cache — the phone app opens with no signal. Videos and pCloud API
 // calls always go to the network (they aren't cached here).
-const SHELL = "bv-shell-v23";
+const SHELL = "bv-shell-v24-dan347";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   // the laptop's own Send / clip rules, copied by tools/phone_lib.mjs (DAN-334)
   "lib/dmMessage.js", "lib/personParts.js", "lib/categoryKinds.js", "lib/captionCredits.js",
