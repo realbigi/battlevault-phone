@@ -43,6 +43,13 @@
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
   .chips button { padding:6px 11px; font-size:14px; border-radius:20px; }
   .section { margin-top:14px; }
+  .pb { font-size:14px; line-height:1.55; }
+  .pb h1 { font-size:20px; margin:4px 0 8px; } .pb h2 { font-size:17px; margin:22px 0 6px; scroll-margin-top:60px; }
+  .pb a { color:var(--accent); } .pb ul, .pb ol { padding-left:20px; margin:6px 0 10px; } .pb li { margin:3px 0; }
+  .pb code { font-size:12px; background:var(--bg3); padding:1px 4px; border-radius:4px; word-break:break-all; }
+  .pb hr { border:0; border-top:1px solid var(--border); margin:20px 0; }
+  .pb-table { overflow-x:auto; margin:8px 0 12px; } .pb table { border-collapse:collapse; font-size:12px; }
+  .pb th, .pb td { border:1px solid var(--border); padding:4px 7px; text-align:left; vertical-align:top; } .pb th { background:var(--bg3); }
   .section > .lbl { font-size:11px; margin-bottom:4px; }
   .bar { position:fixed; left:0; right:0; bottom:0; display:flex; gap:8px; padding:10px 14px calc(10px + env(safe-area-inset-bottom));
          background:rgba(12,12,14,.96); border-top:1px solid var(--border); }
@@ -178,14 +185,19 @@ const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileSt
                               import("./lib/dmReply.js"),       // 💬 DM replies (DAN-346)
                               import("./lib/eventSettings.js"),   // ⚙ event settings (DAN-348)
                               import("./lib/personCard.js"),     // 📇 contact card (DAN-354)
-                              import("./lib/analyticsFormat.js")])  // 📊 analytics (DAN-353)
-  .then(([dm, fs, ss, nh, ck, pp, dr, es, pc, af]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es, ...pc, ...af };
-    if (["send", "sendp", "roles", "replies", "events", "evset", "analytics"].includes(view.name)) render(); })
+                              import("./lib/analyticsFormat.js"),  // 📊 analytics (DAN-353)
+                              import("./lib/postState.js")])     // 💬 Feedback: may I post it? (DAN-361)
+  .then(([dm, fs, ss, nh, ck, pp, dr, es, pc, af, ps]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es, ...pc, ...af, ...ps };
+    if (["send", "sendp", "roles", "replies", "events", "evset", "analytics", "event", "fbk"].includes(view.name)) render(); })
   .catch(e => console.warn("lib", e));
 
-function toast(t) {
+function toast(t, undo) {
   const d = document.createElement("div"); d.className = "toast"; d.textContent = t;
-  document.body.appendChild(d); setTimeout(() => d.remove(), 2600);
+  if (undo) {                        // ↩ one tap back (DAN-361)
+    const b = document.createElement("button"); b.textContent = "↩ Undo"; b.style.cssText = "margin-left:10px;padding:2px 10px";
+    b.onclick = () => { d.remove(); undo(); }; d.appendChild(b); d.style.pointerEvents = "auto";
+  }
+  document.body.appendChild(d); setTimeout(() => d.remove(), undo ? 5000 : 2600);
 }
 
 // ── setup: link from the laptop (?cid=…&folder=…) and pCloud sign-in ──
@@ -426,13 +438,36 @@ function redrawIfFree(before) {
 function edit(op) {
   op.ts = new Date().toISOString();
   // newest edit of the same kind on the same clip replaces the older one
-  queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id)
+  queue = queue.filter(o => !(o.op === op.op && o.file_id && o.file_id === op.file_id && o.media_id === op.media_id)
     && !(op.op === "rename" && o.op === "rename" && o.person === op.person)
     && !(op.op === "highlight" && o.op === "highlight" && o.event_id === op.event_id && o.do === "save"));
   queue.push(op); SS("queue", queue);
   updateSyncBtn();
   if (navigator.onLine) { clearTimeout(edit.t); edit.t = setTimeout(() => sync(true), 2000); }   // note #24: was 4 s
 }
+// ⏱ automatic time (DAN-353): while this page is in front and was touched in the
+// last minute, every 30 s counts — per view and event, like the laptop. Sent to
+// the laptop as one quiet "usage" edit every ~15 min and when the page is hidden;
+// each piece carries its start time, so a batch sent twice counts once.
+const USE = { last: Date.now(), acc: LS("use") || [] };
+["pointerdown", "touchstart", "keydown", "scroll", "input"].forEach(e =>
+  addEventListener(e, () => { USE.last = Date.now(); }, { passive: true, capture: true }));
+function useTick() {
+  if (document.visibilityState !== "visible" || Date.now() - USE.last > 60000 || !snap) return;
+  const w = view.name || "events", e = view.e && view.e !== "new" ? realId(view.e) : "";
+  const l = USE.acc[USE.acc.length - 1], now = Date.now();
+  if (l && l[1] === w && l[3] === e && now - l[4] < 45000 && l[2] < 900) { l[2] += 30; l[4] = now; }
+  else USE.acc.push([now - 30000, w, 30, e, now]);
+  SS("use", USE.acc);
+  if (now - USE.acc[0][0] > 15 * 60000) useFlush();
+}
+function useFlush() {
+  if (!USE.acc.length) return;
+  edit({ op: "usage", ticks: USE.acc.map(([t, w, secs, e]) => [t, w, secs, e]) });
+  USE.acc = []; SS("use", USE.acc);
+}
+setInterval(useTick, 30000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") useFlush(); });
 function people() {
   const mine = sent.concat(queue);
   const extra = mine.filter(o => o.op === "person" && !snap?.idmap?.[o.temp_id]).map(o => ({ id: o.temp_id,
@@ -474,7 +509,7 @@ function clip(id) {
     if (o.op === "round") { f.round = o.round; if (o.cat !== undefined) f.cat = o.cat || null; f.kept = 0; }
     if (o.op === "keep") { f.round = null; f.cat = null; f.kept = 1; }
     if (o.op === "candidate") f.pc = o.candidate == null ? undefined : o.candidate ? 1 : 0;     // ⭐ DAN-351
-    if (o.op === "posted") { f.po = o.posted ? "✓" : undefined; f.pu = o.posted ? o.url || f.pu : undefined; }
+    if (o.op === "posted") { f.po = o.posted ? "✓" : undefined; f.pu = o.posted ? o.url || f.pu : undefined; f.pb = o.posted ? "me" : undefined; }
     if (o.op === "clip_notes") f.nt = o.notes;
     if (o.op === "film_notes") f.fn = o.notes;
     if (o.op === "approve") f.ap = o.approved ? 1 : 0;
@@ -509,12 +544,31 @@ function realId(id) {
   }
   return id;
 }
-const personName = id => people().find(p => p.id === realId(id) || p.id === id)?.name || "?";
+const personName = id => people().find(p => p.id === realId(id) || p.id === id)?.name
+  || (l => l ? "🏷 " + l.name : "?")(labels().find(l => l.id === realId(id) || l.id === id));
+// 🏷 DAN-368: the laptop's labels (Judge demo, Vibes, a crew name…) + the ones made here, not synced yet
+function labels() {
+  const made = sent.concat(queue).filter(o => o.op === "person" && o.label && !snap?.idmap?.[o.temp_id])
+    .map(o => ({ id: o.temp_id, name: o.name, pending: true }));
+  return [...(snap?.labels || []), ...made.filter(m => !(snap?.labels || []).some(l => l.name.toLowerCase() === m.name.toLowerCase()))];
+}
+const isLabel = id => labels().some(l => l.id === realId(id) || l.id === id);
+// a label by name: the one there is (any case), else made here (the laptop keeps one per name)
+function labelFor(name) {
+  const n = String(name || "").trim();
+  if (!n) return null;
+  const have = labels().find(l => l.name.toLowerCase() === n.toLowerCase());
+  if (have) return have.id;
+  const temp_id = "new_" + Math.random().toString(36).slice(2, 10);
+  edit({ op: "person", temp_id, label: true, name: n });
+  return temp_id;
+}
 
 // ── views ──
 function go(v) { view = v; render(); window.scrollTo(0, 0); }
 function updateSyncBtn() {
-  $("#sync").textContent = queue.length ? `⟳ ${queue.length}` : "⟳";
+  const n = queue.filter(o => o.op !== "usage").length;     // ⏱ the quiet time edits aren't "your" edits
+  $("#sync").textContent = n ? `⟳ ${n}` : "⟳";
   $("#sync").title = `Data from ${snapTime()} — tap: get the newest copy from the laptop`;
 }
 
@@ -586,6 +640,8 @@ function render() {
   if (view.name === "event") return renderEvent(main);
   if (view.name === "clip") return renderClip(main, bar);
   if (view.name === "send") return renderSend(main);
+  if (view.name === "fbk") return renderFeedback(main);
+  if (view.name === "pmatch") return renderPostMatches(main);
   if (view.name === "sendp") return renderSendPerson(main, bar);
   if (view.name === "notes") return renderNotes(main);
   if (view.name === "roles") return renderRoles(main);
@@ -598,6 +654,27 @@ function render() {
   if (view.name === "gset") return renderSettings(main);
   if (view.name === "analytics") return renderAnalytics(main);
   if (view.name === "hl") return renderHighlight(main);
+  if (view.name === "playbook") return renderPlaybookView(main);
+}
+
+// ── 📘 Playbook: docs/BATTLE_DAY.md (copied to lib/playbook.md by tools/phone_lib.mjs),
+// drawn by the laptop's own renderer (lib/playbook.js); both cached by sw.js, so it reads offline.
+let PB = null;
+function renderPlaybookView(main) {
+  $("#title").textContent = "📘 Playbook";
+  if (!PB) {
+    main.innerHTML = `<div class="center muted">Loading…</div>`;
+    Promise.all([import("./lib/playbook.js"), fetch("./lib/playbook.md").then(r => { if (!r.ok) throw new Error(r.status); return r.text(); })])
+      .then(([m, md]) => { PB = m.renderPlaybook(md); if (view.name === "playbook") renderPlaybookView(main); })
+      .catch(e => { if (view.name === "playbook") main.innerHTML = `<div class="center muted">Couldn't open the playbook (${esc(e.message || e)}). Open it once with signal.</div>`; });
+    return;
+  }
+  main.innerHTML = `<div class="chips" style="margin-bottom:10px">${PB.sections.filter(x => x.level === 2 && x.title.match(/^[^0-9]/))
+    .map(x => `<button data-pbj="${esc(x.id)}">${esc(x.title)}</button>`).join("")}</div><div class="pb">${PB.html}</div>`;
+  const jump = id => document.getElementById(id)?.scrollIntoView({ block: "start" });
+  main.querySelectorAll("[data-pbj]").forEach(b => b.onclick = () => jump(b.dataset.pbj));
+  main.querySelectorAll("a[data-anchor]").forEach(a => a.onclick = e => { e.preventDefault(); jump(a.dataset.anchor); });
+  if (view.jump) { const j = view.jump; view.jump = null; requestAnimationFrame(() => jump(j)); }
 }
 
 // 🗑 deleted on the phone: gone from every list at once; the laptop does the real delete (DAN-336)
@@ -639,10 +716,13 @@ function renderEvents(main) {
     ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
     ${wmqLine()}${inboxLine()}${timeLine()}
     ${repliesOpen().length ? `<button id="reps" class="accent" style="width:100%;margin-bottom:8px">💬 DM replies to confirm (${repliesOpen().length})</button>` : ""}
+    ${pmOpen().length ? `<button id="pmb" class="accent" style="width:100%;margin-bottom:8px">📸 Is this the post? (${pmOpen().length})</button>` : ""}
     <div class="row" style="margin-bottom:8px"><button id="np" style="flex:1">＋ New person</button>
       <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
     <div class="row" style="margin-bottom:8px"><button id="nts" style="flex:2">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
       ${snap.settings ? `<button id="gset" style="flex:1">⚙ Settings</button>` : ""}</div>
+    <div class="row" style="margin-bottom:12px"><button id="pbk" style="flex:1">📘 Playbook</button>
+      <button id="chk" style="flex:1">🐔 Don't chicken out</button></div>
     ${snap.an ? `<button id="anl" style="width:100%;margin-bottom:12px">📊 This week: ${(snap.an.week?.named || 0)} named · ${(snap.an.week?.sent || 0)} sent · ${(snap.an.week?.posts || 0)} posts</button>` : ""}
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
@@ -686,12 +766,15 @@ function renderEvents(main) {
   });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
   if ($("#reps")) $("#reps").onclick = () => go({ name: "replies" });
+  if ($("#pmb")) $("#pmb").onclick = () => go({ name: "pmatch", back: { name: "events" } });
   if ($("#wmqb")) $("#wmqb").onclick = () => go({ name: "wmq", back: { name: "events" } });
   if ($("#gset")) $("#gset").onclick = () => go({ name: "gset", back: { name: "events" } });
   if ($("#timb")) $("#timb").onclick = () => go({ name: "time", back: { name: "events" } });
   if ($("#inbb")) $("#inbb").onclick = () => go({ name: "inbox", tab: inboxLeft().length ? "inbox" : "intake", sel: [], back: { name: "events" } });
   $("#ppl").onclick = () => go({ name: "people" });
   $("#nts").onclick = () => go({ name: "notes", back: { name: "events" } });
+  $("#pbk").onclick = () => go({ name: "playbook", back: { name: "events" } });
+  $("#chk").onclick = () => go({ name: "playbook", jump: "dont-chicken-out", back: { name: "events" } });
   if ($("#anl")) $("#anl").onclick = () => go({ name: "analytics" });
   wireHereCard();
 }
@@ -1345,6 +1428,7 @@ document.addEventListener("click", e => {
 
 // ── copy + open Instagram (the app hands ig.me to Instagram) ──
 async function copyText(t) {
+  try { if (NATIVE?.copy) { NATIVE.copy(t); return true; } } catch {}   // 📋 the app's own clipboard (DAN-361): always works in the WebView
   try { await navigator.clipboard.writeText(t); return true; } catch {}
   const ta = document.createElement("textarea");
   ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
@@ -2028,7 +2112,8 @@ function renderEvent(main) {
     ${unk.length ? `<button id="unk" style="width:100%;margin-bottom:10px;border-color:var(--amber);color:var(--amber)">❓ ${unk.length} unknown — know who they are?</button>
       <div id="unkl" ${view.unk ? "" : "hidden"} class="section" style="margin-top:0;margin-bottom:12px"></div>` : ""}
     <div class="row" style="margin-bottom:10px"><button id="snd" style="flex:1">📤 Send${toSend ? ` · ${toSend}` : ""}</button>
-      <button id="wwt" style="flex:1">📋 Who was there · ${there.length}</button></div>
+      <button id="fbk" style="flex:1">💬 Feedback${(n => n ? ` · ${n}` : LIB?.feedbackGroups ? " ✓" : "")(LIB?.feedbackGroups ? LIB.feedbackBadge(feedbackList(ev)) : 0)}</button></div>
+    <button id="wwt" style="width:100%;margin-bottom:10px">📋 Who was there · ${there.length}</button>
     <div class="row" style="margin-bottom:10px"><button id="srt" style="flex:1">🗂 Sort${unsorted ? ` · ${unsorted}` : " ✓"}</button>
       <button id="rls" style="flex:1">🎭 Roles${LIB && rolesMissing(ev).length ? " *" : " ✓"}</button></div>
     <div class="row" style="margin-bottom:10px"><button id="wmk" style="flex:1" ${wmTodo ? "" : "disabled"}>💧 ${wmTodo ? `Watermark · ${wmTodo}` : wmBusy ? "Rendering" : "Watermark ✓"}${
@@ -2088,6 +2173,7 @@ function renderEvent(main) {
     }
   }
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
+  $("#fbk").onclick = () => go({ name: "fbk", e: ev.id });
   $("#eset").onclick = () => go({ name: "evset", e: ev.id });
   $("#estory").onclick = () => go({ name: "story", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
@@ -2101,6 +2187,78 @@ function renderEvent(main) {
   };
   $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
   main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
+}
+
+// ── 💬 Feedback (DAN-361): the laptop's 7 · Feedback step, per event — who got the DM
+// and when, who answered what (with the screenshot and their words), who is still
+// open, one tap to set an answer. The rule is the laptop's own (lib/postState.js):
+// DM sent and no answer = OK ("I'll assume that's okay unless you tell me otherwise").
+function feedbackList(ev) {
+  const byId = new Map(people().map(p => [p.id, p]));
+  const files = sendFiles(ev.id).map(f => {
+    const ids = [...new Set(f.dancer_ids.map(realId))];
+    return { ...f, dancer_ids: ids, sent_to: ids.filter(id => sentFor(f, id, ev.id)) };
+  });
+  const perms = {};
+  for (const id of new Set(files.flatMap(f => f.dancer_ids))) { const st = permOf(ev, id); if (st) perms[id] = st; }
+  return LIB.feedbackGroups(files, perms, new Set(), id => byId.get(id))
+    .map(g => ({ ...g, sentAt: files.filter(f => f.dancer_ids.includes(g.id) && f.sent_at).map(f => f.sent_at).sort().pop() || "" }));
+}
+function renderFeedback(main) {
+  const ev = snap.events.find(e => e.id === view.e);
+  $("#title").textContent = "💬 " + (ev.short || ev.name);
+  if (!LIB?.feedbackGroups) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
+  const gs = feedbackList(ev), c = LIB.feedbackCounts(gs), info = ev.perm_info || {};
+  const said = {};          // their DM screenshot, once it was saved as their answer (💬 Replies)
+  for (const it of snap.fb || []) if (it.state === "applied" && it.person && it.event?.id === ev.id) said[it.person.id] = it;
+  const openHere = repliesOpen().filter(it => !it.event || it.event.id === ev.id).length;
+  const line = { allowed: "✓ may post", denied: "✗ do NOT post", conditions: "✎ yes, with conditions",
+                 default: "✓ OK — DM sent, no reply", waiting: "⏳ DM not sent yet" };
+  const tag = (n, t, cls = "") => n ? `<span class="pill ${cls}">${t.replace("#", n)}</span>` : "";
+  main.innerHTML = `${laptopOn() ? "" : laptopLine()}
+    <div class="chips" style="margin-bottom:6px">${tag(c.allowed, "✓ # allowed")}${tag(c.default, "✓ # OK — no reply")}
+      ${tag(c.waiting, "⏳ # DM not sent", "warn")}${tag(c.conditions, "✎ # conditions", "warn")}${tag(c.denied, "✗ # no", "warn")}</div>
+    <div class="muted" style="font-size:12px;margin-bottom:8px">Your DM says you'll post unless they say no — sent and no <b>no</b> = OK.
+      A yes, a no or conditions from them always wins. For a 2vs2, <b>both</b> have to be OK.</div>
+    ${openHere ? `<button id="fbrep" style="width:100%;margin-bottom:10px">💬 ${openHere} DM repl${openHere === 1 ? "y" : "ies"} to confirm</button>` : ""}
+    <div class="list">${gs.map(g => { const i = info[g.id] || {}, it = said[g.id];
+      return `<div style="display:block" data-fp="${esc(g.id)}"><div class="t">${esc(g.dancer.name)}</div>
+        <div class="muted">${g.count} clip${g.count === 1 ? "" : "s"} · ${line[g.k]}${g.sent ? ` · 📤 sent${g.sentAt ? " " + esc(g.sentAt.slice(5)) : ""}` : ""}${
+          i.at && g.k !== "default" && g.k !== "waiting" ? ` · set ${esc(i.at.slice(5))}${i.by === "phone" ? " 📱" : ""}` : ""}</div>
+        ${g.k === "conditions" && i.note ? `<div style="font-size:13px;margin-top:2px">✎ ${esc(i.note)}</div>` : ""}
+        ${it?.quote ? `<div class="muted" style="font-size:12px;margin-top:2px">💬 ${esc(LIB.dmAnswer?.(it.answer)?.icon || "")} “${esc(it.quote.length > 140 ? it.quote.slice(0, 139) + "…" : it.quote)}”
+          ${it.th ? `<button data-fshot="${esc(it.id)}" style="padding:1px 8px;font-size:12px">🖼</button>` : ""}</div><div data-fpic="${esc(it.id)}"></div>` : ""}
+        <div class="chips" style="margin-top:4px">${[["allowed", "✓ Allowed"], ["conditions", "✎ Conditions"], ["denied", "✗ No"]].map(([k, l]) =>
+          `<button data-fa="${k}" class="${g.k === k ? "on" : ""}">${l}</button>`).join("")}</div></div>`; }).join("")
+      || `<div class="muted">Nobody to collect feedback from yet — name some clips first</div>`}</div>`;
+  if ($("#fbrep")) $("#fbrep").onclick = () => go({ name: "replies", back: { ...view } });
+  main.querySelectorAll("[data-fp]").forEach(row => {
+    const pid = row.dataset.fp, g = gs.find(x => x.id === pid);
+    row.querySelectorAll("[data-fa]").forEach(b => b.onclick = () => {
+      const k = b.dataset.fa, was = permOf(ev, pid);
+      if (was === k && k !== "conditions") {             // tap again = clear (back to the default)
+        edit({ op: "permission", event_id: ev.id, person: pid, status: "" });
+        toast("↩ Cleared", () => { edit({ op: "permission", event_id: ev.id, person: pid, status: was }); render(); });
+        return render();
+      }
+      let note;
+      if (k === "conditions") {                          // ✎ what they asked for, in your words
+        note = prompt(`✎ ${g.dancer.name}: yes, but… (what did they ask for?)`, (ev.perm_info?.[pid] || {}).note || "");
+        if (note === null) return;
+      }
+      edit({ op: "permission", event_id: ev.id, person: pid, status: k, ...(note !== undefined ? { note: note.trim() } : {}) });
+      toast({ allowed: "✓ May post", conditions: "✎ Yes, with conditions", denied: "✗ Not to be posted" }[k],
+            () => { edit({ op: "permission", event_id: ev.id, person: pid, status: was }); render(); });
+      render();
+    });
+    row.querySelectorAll("[data-fshot]").forEach(b => b.onclick = async () => {
+      const it = (snap.fb || []).find(x => x.id === b.dataset.fshot), box = row.querySelector(`[data-fpic="${CSS.escape(b.dataset.fshot)}"]`);
+      if (box.innerHTML) { box.innerHTML = ""; return; }
+      box.textContent = "Loading picture…";
+      try { const u = await replyPic(it); box.innerHTML = u ? `<img src="${esc(u)}" style="max-width:100%;border-radius:8px;margin-top:6px">` : "No picture"; }
+      catch (e) { box.textContent = "Picture: " + e.message; }
+    });
+  });
 }
 
 // 💬 may I post them? set by hand — the laptop's 7 · Feedback (DAN-351). Sent + no answer counts as OK (📝 #29).
@@ -2124,17 +2282,84 @@ function wirePerm(main, ev, pid) {
   });
 }
 
+// ── 📣 Post it yourself (DAN-361): ⬇ the finished file, 📋 the caption, 📸 Instagram,
+// ✓ posted — one tap each. Instagram finds the post by itself once it's connected
+// (the laptop matches new posts to clips); ✓ is the fallback, tap again = undo.
+function postPanel(f, vReady) {
+  const by = f.pb && f.pb !== "me" ? " · by @" + esc(f.pb) : "";
+  const ask = pmOpen().filter(x => x.f === f.id);
+  return `${ask.map(pmCard).join("")}<div class="section"><div class="lbl">📣 Post it${f.po ? ` · ✓ posted${by}` : ""}</div>
+    <div class="chips">${vReady ? `<button data-dl="wv">⬇ Vertical</button><button data-dl="wm">⬇ 16:9</button>`
+        : `<button data-dl="wm" ${f.wm ? "" : "disabled"}>⬇ Download</button>`}
+      <button data-cap>📋 Caption</button><button data-ig>📸 Instagram</button>
+      <button data-po class="${f.po ? "on" : ""}">${f.po ? "✓ Posted" : "✓ Posted?"}</button></div>
+    ${f.po && f.pu ? `<div class="muted"><a href="${esc(f.pu)}" target="_blank" style="color:var(--teal)">🔗 the post</a></div>`
+      : f.wm ? "" : `<div class="muted">No watermarked copy yet.</div>`}</div>`;
+}
+function openInstagram() {
+  try { if (NATIVE?.openInstagram) { NATIVE.openInstagram(); return; } } catch (e) { /* older app */ }
+  window.open("https://www.instagram.com/", "_blank");
+}
+// 📸 "Is this the post?" (DAN-361): the laptop matched an Instagram post to a clip
+// but isn't sure. Yes = posted (with the link and who); No = never asked again.
+function pmOpen() {
+  const answered = new Set(pendingOps().filter(o => o.op === "post_match").map(o => o.media_id + "|" + o.file_id));
+  return (snap?.pm || []).filter(x => !answered.has(x.m + "|" + x.f));
+}
+function pmCard(x) {
+  const who = x.k === "own" ? "your post" : `@${esc(x.u)}'s post`;
+  return `<div class="section" data-pm="${esc(x.m)}|${esc(x.f)}"><div class="lbl">📸 Is this the post? · ${who} · ${esc(x.ts.slice(5))}</div>
+    <div class="t">${esc(x.clip)}${x.round ? ` <span class="muted">· ${esc(x.round)}</span>` : ""}</div>
+    ${x.cap ? `<div class="muted" style="font-size:12px;white-space:pre-line">${esc(x.cap)}</div>` : ""}
+    ${x.why?.length ? `<div class="muted" style="font-size:11px">${esc(x.why.join(" · "))}</div>` : ""}
+    <div class="chips">${x.url ? `<a href="${esc(x.url)}" target="_blank"><button>🔗 Open</button></a>` : ""}
+      <button data-pmy class="accent">✓ Yes</button><button data-pmn>✗ No</button></div></div>`;
+}
+function wirePm(main) {
+  main.querySelectorAll("[data-pm]").forEach(card => {
+    const [media_id, file_id] = card.dataset.pm.split("|");
+    const answer = yes => { edit({ op: "post_match", media_id, file_id, yes }); toast(yes ? "✓ Posted — with the link" : "✗ Not that post"); render(); };
+    card.querySelector("[data-pmy]").onclick = () => answer(true);
+    card.querySelector("[data-pmn]").onclick = () => answer(false);
+  });
+}
+function renderPostMatches(main) {
+  $("#title").textContent = "📸 Is this the post?";
+  const list = pmOpen();
+  main.innerHTML = list.length ? list.map(pmCard).join("") : `<div class="center muted">Nothing to check 🎉</div>`;
+  wirePm(main);
+}
+function wirePost(f, main) {
+  wirePm(main);
+  main.querySelectorAll("[data-dl]").forEach(b => b.onclick = () => download(f, b.dataset.dl));
+  const cap = main.querySelector("[data-cap]");
+  if (cap) cap.onclick = async () => {
+    if (!f.cap) {
+      if (f.pc !== 1) edit({ op: "candidate", file_id: f.id, candidate: true });
+      return toast("📤 On the posting list — its caption comes with the next sync");
+    }
+    toast(await copyText(f.cap) ? "📋 Caption copied — paste it in Instagram" : "Couldn't copy");
+  };
+  const ig = main.querySelector("[data-ig]");
+  if (ig) ig.onclick = openInstagram;
+  const po = main.querySelector("[data-po]");
+  if (po) po.onclick = () => {
+    const was = !!f.po;
+    edit({ op: "posted", file_id: f.id, posted: !was }); render();
+    toast(was ? "↩ Not posted" : "✓ Posted", () => { edit({ op: "posted", file_id: f.id, posted: was }); render(); });
+  };
+}
+
 // ── ⭐ Review / Library / Check on a clip (DAN-351): the laptop's 8 · Review, ⭐ Library and Check ──
 function reviewPanel(f) {
   const chk = { short: "⚠ Too short — the render is shorter than the original", mismatch: "✗ Wrong clip — the render doesn't match the original",
                 dupe: "⧉ Same as another clip", ok: "" }[f.cs] || "";
   const vReady = f.wv && (!f.vs || f.vs === "done"), vBusy = f.vs === "queued" || f.vs === "processing";
   const fn = f.fn || [], presets = [...new Set([...(snap.film_presets || []), ...fn])];
-  return `<div class="section"><div class="lbl">⭐ Post it?</div>
+  return `${postPanel(f, vReady)}<div class="section"><div class="lbl">⭐ Post it?</div>
       <div class="chips"><button data-pc="1" class="${f.pc === 1 ? "on" : ""}">📤 On the posting list</button>
         <button data-pc="0" class="${f.pc === 0 ? "on" : ""}">✗ Skip</button>
-        <button data-po class="${f.po ? "on" : ""}">${f.po ? "✓ Posted" : "Posted?"}</button></div>
-      ${f.po && f.pu ? `<div class="muted"><a href="${esc(f.pu)}" target="_blank" style="color:var(--teal)">🔗 the post</a></div>` : ""}</div>
+        </div></div>
     <div class="section"><div class="lbl">📝 Clip notes — what makes it special</div>
       <textarea id="cnt" rows="2" placeholder="e.g. the freeze at 0:42">${esc(f.nt || "")}</textarea></div>
     <details class="section" ${fn.length ? "open" : ""}><summary class="muted">🎥 Filming notes${fn.length ? " · " + esc(fn.join(", ")) : ""}</summary>
@@ -2157,13 +2382,7 @@ function wireReview(f, main) {
     edit({ op: "candidate", file_id: f.id, candidate: off ? null : !!v });
     toast(off ? "↩ Undecided" : v ? "📤 On the posting list" : "✗ Skipped"); render();
   });
-  const po = main.querySelector("[data-po]");
-  if (po) po.onclick = () => {
-    if (f.po) { edit({ op: "posted", file_id: f.id, posted: false }); toast("Not posted"); return render(); }
-    const url = prompt("Posted ✓ — the link to the post (optional):", "") ?? null;
-    if (url === null) return;
-    edit({ op: "posted", file_id: f.id, posted: true, url: url.trim() }); toast("✓ Posted"); render();
-  };
+  wirePost(f, main);
   const cnt = main.querySelector("#cnt");
   if (cnt) cnt.onchange = () => { if (cnt.value.trim() !== (f.nt || "")) { edit({ op: "clip_notes", file_id: f.id, notes: cnt.value.trim() }); toast("📝 Saved"); } };
   const setFn = list => { edit({ op: "film_notes", file_id: f.id, notes: list }); render(); };
@@ -2603,6 +2822,15 @@ function renderAnalytics(main) {
       <div class="row" style="gap:6px;margin-bottom:6px">${[["best", "🏆 Best"], ["tagged", "🏷 Tagging you"], ["collabs", "🤝 Collabs"]].map(([k, l]) =>
         `<button data-igt="${k}" class="${igTab === k ? "on" : ""}" style="flex:1">${l}</button>`).join("")}</div>
       <div class="list">${(igList || []).map(post).join("") || `<div class="muted">None yet</div>`}</div></div>`;
+  // ⏱ where the time goes (DAN-353): this week per step / screen, counted by itself
+  const TM = a.time, tS = s => LIB.fmtMin((s || 0) / 60);
+  const tTop = Math.max(1, ...((TM?.week?.steps) || []).map(x => x[1]));
+  const timeHtml = !TM ? "" : `<div class="section"><div class="lbl">⏱ Where the time goes</div>
+    <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:6px">${stat("Today", tS(TM.today))}${stat("This week", tS(TM.week?.total), TM.week?.phone ? `${tS(TM.week.phone)} on the phone` : "")}</div>
+    ${(TM.week?.steps || []).map(([l, v]) => `<div style="display:flex;align-items:center;gap:8px;font-size:13px;padding:2px 0">
+      <span style="width:90px">${esc(l)}</span><div style="flex:1;height:10px"><div style="width:${(v / tTop) * 100}%;min-width:2px;height:100%;border-radius:0 4px 4px 0;background:var(--teal)"></div></div>
+      <span class="muted" style="width:56px;text-align:right">${esc(tS(v))}</span></div>`).join("") || `<div class="muted">Nothing counted this week yet.</div>`}
+    <div class="muted" style="font-size:11px;margin-top:6px">${esc(LIB.AUTO_TIME_NOTE || "")}</div></div>`;
   main.innerHTML = `<div class="muted" style="margin-bottom:8px">As the laptop worked it out ${esc((a.at || "").replace("T", " ").slice(0, 16))}</div>
     <div class="lbl">This week · since ${esc(LIB.weekLabel(W.start))}</div>
     <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:6px">${LIB.OUTPUT.map(([k, l]) => stat(l, W[k] || 0, LIB.change(W[k] || 0, P[k] || 0))).join("")}</div>
@@ -2612,6 +2840,7 @@ function renderAnalytics(main) {
       ${stat("Dancers", T.dancers, "filmed")}${stat("Videos", (T.videos || 0).toLocaleString(), `+ ${T.photos} photos`)}
       ${stat("Sent", (T.sent || 0).toLocaleString())}${stat("Posts", T.posts || 0)}</div>
       ${T.no_place ? `<div class="muted" style="font-size:12px;margin-top:6px">${T.no_place} event(s) have no place yet — ⚙ event settings.</div>` : ""}</div>
+    ${timeHtml}
     ${igHtml}
     <div class="section"><div class="row" style="gap:6px;margin-bottom:6px">${[["year", "Years"], ["month", "Months"], ["week", "Weeks"]].map(([k, l]) =>
       `<button data-per="${k}" class="${per === k ? "on" : ""}" style="flex:1">${l}</button>`).join("")}</div>
@@ -2732,10 +2961,11 @@ function renderWmQueue(main) {
       ${k ? `<button data-first="${esc(n.id)}" ${wmqAsked("first", n.id) ? "disabled" : ""} title="This clip first">⏫</button>` : ""}
       <button data-out="${esc(n.id)}" title="Out of the queue">✕</button></div>`).join("")}</div></div>` : ""}
     <div class="section"><div class="lbl">Failed${w.n_errors > errs.length && errs.length ? ` · showing ${errs.length} of ${w.n_errors}` : ""}</div>
-      ${errs.length ? `<div class="row" style="margin-bottom:8px"><button id="wqr" style="flex:1" ${wmqAsked("retry") ? "disabled" : ""}>↻ Try all again</button>
+      ${errs.length ? `<div class="row" style="margin-bottom:8px"><button id="wqr" style="flex:1" ${wmqOps().some(o => o.do === "retry" && !o.file_id) ? "disabled" : ""}>↻ Try all again</button>
         <button id="wqc" style="flex:1">✕ Forget all</button></div>` : ""}
       <div class="list">${errs.map(n => `<div data-c="${esc(n.id)}" data-ce="${esc(n.e)}"><div class="grow"><div class="t">${esc(n.name)}</div>
-        <div class="muted">${esc(evn(n.e))} · ${esc(n.error)}</div></div><span class="pill warn">⚠</span></div>`).join("") || `<div class="muted">None 🎉</div>`}</div></div>
+        <div class="muted">${esc(evn(n.e))} · ${esc(n.error)}</div></div>
+        <button data-retry="${esc(n.id)}" ${wmqAsked("retry", n.id) ? "disabled" : ""} title="Try this clip again">↻ Retry</button></div>`).join("") || `<div class="muted">None 🎉</div>`}</div></div>
     <div class="muted section">The laptop updates this list within ~15 s of a clip starting or finishing.</div>`;
   const ask = (op, msg) => { edit({ op: "wm_queue", ...op }); toast(msg + (laptopOn() ? "" : " — once the laptop is on")); render(); };
   $("#wqp").onclick = () => ask({ do: "pause", paused: !paused }, paused ? "▶ Resumed" : "⏸ Paused");
@@ -2746,6 +2976,8 @@ function renderWmQueue(main) {
   main.querySelectorAll("[data-first]").forEach(b => b.onclick = () => ask({ do: "first", file_id: b.dataset.first }, "⏫ Next in line"));
   main.querySelectorAll("[data-out]").forEach(b => b.onclick = () => ask({ do: "remove", file_id: b.dataset.out }, "✕ Taken out"));
   if ($("#wqr")) $("#wqr").onclick = () => ask({ do: "retry" }, "↻ Back in the queue");
+  main.querySelectorAll("[data-retry]").forEach(b => b.onclick = ev => {
+    ev.stopPropagation(); ask({ do: "retry", file_id: b.dataset.retry }, "↻ Back in the queue"); });
   if ($("#wqc")) $("#wqc").onclick = () => ask({ do: "clear" }, "✕ Forgotten");
   main.querySelectorAll("[data-c]").forEach(d => d.onclick = () => snap.files.some(f => f.id === d.dataset.c)
     && go({ name: "clip", e: d.dataset.ce, id: d.dataset.c, list: [d.dataset.c], back: { ...view } }));
@@ -3100,6 +3332,15 @@ async function renderClip(main, bar) {
       ${props.length ? `<div class="chips">${props.map((p, i) => `<button data-p="${i}">${p.src === "filename" ? "📄" : "🎙"} ${esc(p.name)}${p.id ? "" : " (new)"}</button>`).join("")}</div>` : ""}
       <input id="q" placeholder="Name, @handle or Name @handle — Enter = saved + next" autocomplete="off" enterkeyhint="next">
       <div class="chips" id="hits"></div>
+      ${(() => {   // 🏷 labels: the clip's, this event's, then the rest — tap = on / off, then ✓ Save name
+        const used = {};
+        for (const x of snap.files) if (x.e === f.e) for (const id of clip(x.id).people) if (isLabel(id)) used[realId(id)] = (used[realId(id)] || 0) + 1;
+        const all = labels().slice().sort((a, b) => (view.pick.includes(b.id) - view.pick.includes(a.id)) || ((used[b.id] || 0) - (used[a.id] || 0)) || a.name.localeCompare(b.name));
+        const shown = view.labs ? all : all.slice(0, 8);
+        return `<div class="chips" id="labs" style="margin-top:4px"><span class="muted">🏷</span>${shown.map(l =>
+          `<button data-lb="${esc(l.id)}" class="${view.pick.includes(l.id) ? "on" : ""}">${esc(l.name)}${l.pending ? " ⏳" : ""}</button>`).join("")}${
+          all.length > shown.length ? `<button data-lbmore="1">+${all.length - shown.length} more</button>` : ""}<button data-lbnew="1">＋ Label</button></div>`;
+      })()}
       <div class="row" style="margin-top:4px"><button id="unkb" style="flex:1;color:var(--amber)">❓ Unknown</button>
         <button id="nxu" style="flex:1">Next unnamed ⏭</button></div>
     </div>
@@ -3177,6 +3418,18 @@ async function renderClip(main, bar) {
     const r = +b.dataset.r; edit({ op: "rate", file_id: f.id, rating: f.rating === r ? null : r }); render();
   });
   main.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { view.pick = view.pick.filter(x => x !== b.dataset.rm); render(); });
+  // 🏷 DAN-368: a label on / off (saved with ✓ Save name, like on the laptop), or a new one
+  main.querySelectorAll("[data-lb]").forEach(b => b.onclick = () => {
+    const id = b.dataset.lb;
+    view.pick = view.pick.includes(id) ? view.pick.filter(x => x !== id) : [...view.pick, id]; render();
+  });
+  if (main.querySelector("[data-lbmore]")) main.querySelector("[data-lbmore]").onclick = () => { view.labs = true; render(); };
+  main.querySelector("[data-lbnew]").onclick = () => {
+    const n = prompt("New label (e.g. Judge demo, Vibes, Crew name)", $("#q")?.value || "");
+    const id = labelFor(n);
+    if (id && !view.pick.includes(id)) { view.pick = [...view.pick, id]; toast(`🏷 ${n.trim()} — ✓ Save name puts it on the clip`); }
+    render();
+  };
   // ✎ the person's name + @handle right here (THE name box); Enter = saved + on to the next clip to name
   main.querySelectorAll("[data-ren]").forEach(b => b.onclick = () => { view.ren = view.ren === b.dataset.ren ? null : b.dataset.ren; render(); });
   const rp = view.ren && people().find(p => p.id === realId(view.ren));
@@ -3196,7 +3449,10 @@ async function renderClip(main, bar) {
     top = nameHits(q.value, f.e, view.pick);
     if (!q.value.trim()) { hits.innerHTML = ""; return; }
     const w = splitNH(q.value);
+    const lq = q.value.trim().toLowerCase();
+    const lhits = labels().filter(l => !view.pick.includes(l.id) && l.name.toLowerCase().includes(lq)).slice(0, 4);
     hits.innerHTML = top.map((p, k) => `<button data-h="${esc(p.id)}" class="${k ? "" : "on"}">${k ? "" : "↵ "}${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</button>`).join("") +
+      lhits.map(l => `<button data-h="${esc(l.id)}">🏷 ${esc(l.name)}</button>`).join("") +
       `<button data-new="1" class="${top.length ? "" : "on"}">${top.length ? "" : "↵ "}＋ “${esc(w.name)}”${w.ig ? " @" + esc(w.ig) : ""}</button>`;
     hits.querySelectorAll("[data-h]").forEach(b => b.onclick = () => { view.pick.push(b.dataset.h); render(); });
     hits.querySelector("[data-new]").onclick = () => { view.pick.push(newPerson(q.value)); render(); };
@@ -3658,15 +3914,21 @@ function loadVideo2(f, list) {
   }
   play(f, list, 0);
 }
-// ⬇ the watermarked render (full quality) — never the original. The app hands
-// the link to the phone's browser, which saves it to Downloads.
-async function download(f) {
-  const path = f.wm || f.pv;
+// ⬇ the watermarked render (full quality) — never the original — or the vertical
+// (which = "wv"). Straight from pCloud, no extra copy kept anywhere. The app
+// saves it into the gallery (Movies/BattleVault, DAN-361); an older app or the
+// browser hands the link to the phone's browser, which saves it to Downloads.
+// The laptop notes the time: a post shortly after is matched to this clip.
+async function download(f, which) {
+  const path = which === "wv" ? f.wv : f.wm || f.pv;
   if (!path) return toast("No watermarked copy yet");
   try {
     const j = await api("getfilelink", { path, forcedownload: 1 });
+    const url = "https://" + j.hosts[0] + j.path, name = path.split("/").pop();
+    edit({ op: "downloaded", file_id: f.id, which: which || "wm" });
+    if (NATIVE?.download && NATIVE.download(url, name)) return toast("⬇ Saving to the gallery…");
     toast("⬇ Downloading in the browser…");
-    location.href = "https://" + j.hosts[0] + j.path;
+    location.href = url;
   } catch (e) { toast("Download: " + e.message); }
 }
 
@@ -3681,10 +3943,10 @@ function newPerson(text) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(["clip", "send", "roles", "sort", "evset", "story", "hl"].includes(view.name) && snap?.events.some(e => e.id === view.e) ? { name: "event", e: view.e, round: view.round }
+$("#back").onclick = () => go(["clip", "send", "fbk", "roles", "sort", "evset", "story", "hl"].includes(view.name) && snap?.events.some(e => e.id === view.e) ? { name: "event", e: view.e, round: view.round }
   : view.name === "sendp" ? { name: "send", e: view.e }
   : view.name === "who" ? (view.back || { name: "people" })
-  : view.name === "notes" || view.name === "wmq" || view.name === "inbox" || view.name === "time" || view.name === "gset" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
+  : view.name === "notes" || view.name === "replies" || view.name === "pmatch" || view.name === "wmq" || view.name === "inbox" || view.name === "time" || view.name === "gset" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
 $("#note").onclick = () => { if (noteHeld) { noteHeld = false; return; } if (view.name !== "notes") go({ name: "notes", back: { ...view } }); };
 // 🎙 hold 📝 anywhere = say a note about what's on screen (DAN-344); let go = saved
 let noteHeld = false;
