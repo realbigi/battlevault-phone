@@ -53,6 +53,9 @@
   .bar .sheet button { flex:none; }
   .bar .sheet .row > *, .bar .sheet .grid2 > * { min-width:0; }
   .bar[hidden] { display:none; }   /* display:flex above would beat the hidden attribute */
+  .recpill { position:fixed; left:50%; bottom:calc(150px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:1000;
+             background:var(--red); color:#fff; border:0; border-radius:999px; padding:14px 24px; font-size:17px; font-weight:600;
+             box-shadow:0 8px 30px rgba(0,0,0,.5); }
   .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:var(--bg3); border:1px solid var(--border2);
            padding:10px 16px; border-radius:var(--r); font-size:14px; z-index:20; max-width:90vw; }
   .center { text-align:center; padding:40px 10px; }
@@ -171,8 +174,10 @@ let focusMin = LS("min") || false;     // focus view with the edit panel hidden
 // copied into lib/ by tools/phone_lib.mjs — one implementation, DAN-334.
 let LIB = null;
 const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileState.js"), import("./lib/sendState.js"),
-                              import("./lib/nameHandle.js"), import("./lib/categoryKinds.js"), import("./lib/personParts.js")])
-  .then(([dm, fs, ss, nh, ck, pp]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp }; if (["send", "sendp", "roles"].includes(view.name)) render(); })
+                              import("./lib/nameHandle.js"), import("./lib/categoryKinds.js"), import("./lib/personParts.js"),
+                              import("./lib/dmReply.js")])      // 💬 DM replies (DAN-346)
+  .then(([dm, fs, ss, nh, ck, pp, dr]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr };
+    if (["send", "sendp", "roles", "replies", "events"].includes(view.name)) render(); })
   .catch(e => console.warn("lib", e));
 
 function toast(t) {
@@ -306,6 +311,7 @@ async function pull() {
   const done = new Set(snap.done || []);
   sent = sent.filter(o => !done.has(o.batch));
   SS("sent", sent);
+  voiceTidy();
   return true;
 }
 // one upload at a time: two at once could both send the same queued edits (applied twice)
@@ -317,7 +323,14 @@ async function push() {
 }
 async function pushOnce() {
   if (!queue.length) return 0;
-  const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops: queue };
+  // 🎙 recordings go inside the batch (base64); the copies in sent / queue stay small
+  const ops = [];
+  for (const o of queue) {
+    if (!o.voice) { ops.push(o); continue; }
+    const b = await voiceBlob(o.voice);
+    ops.push(b ? { ...o, audio_b64: await blobB64(b) } : { ...o, text: o.text || "🎙 (the recording was lost on the phone)" });
+  }
+  const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops };
   const name = new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 6) + ".json";
   await api("uploadfile", { path: cfg.folder + "/edits", filename: name, nopartial: 1 }, { filename: name, text: JSON.stringify(batch) });
   const n = queue.length;
@@ -394,7 +407,7 @@ async function sync(quiet) {
 function redrawIfFree(before) {
   const a = document.activeElement;
   const typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value || document.querySelector(".nb-o:not(:empty)");
-  if (!typing && (!["clip", "person", "shot", "people", "who", "notes", "sendp", "roles", "sort"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
+  if (!typing && (!["clip", "person", "shot", "replies", "people", "who", "notes", "sendp", "roles", "sort"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -534,6 +547,7 @@ function render() {
   if (view.name === "here") return renderHerePick(main);
   if (view.name === "person") return renderNewPerson(main);
   if (view.name === "shot") return renderShot(main, bar);
+  if (view.name === "replies") return renderReplies(main, bar);
   if (view.name === "people") return renderPeople(main);
   if (view.name === "who") return renderWho(main);
   if (view.name === "event") return renderEvent(main);
@@ -570,6 +584,7 @@ function renderEvents(main) {
       <ol style="margin:6px 0 0 18px;padding:0;font-size:13px">${n.steps.map(x => `<li>${esc(x)}</li>`).join("")}</ol></div>`).join("")}
     ${hereCard()}
     ${shotsLeft().length ? `<button id="shots" class="accent" style="width:100%;margin-bottom:8px">📸 New screenshots (${shotsLeft().length})</button>` : ""}
+    ${repliesOpen().length ? `<button id="reps" class="accent" style="width:100%;margin-bottom:8px">💬 DM replies to confirm (${repliesOpen().length})</button>` : ""}
     <div class="row" style="margin-bottom:8px"><button id="np" style="flex:1">＋ New person</button>
       <button id="ppl" style="flex:1">👥 People${(() => { const n = people().filter(isUnknown).length; return n ? ` · ${n} unknown` : ""; })()}</button></div>
     <button id="nts" style="width:100%;margin-bottom:12px">📝 To improve${openNotes ? ` · ${openNotes} open` : ""}</button>
@@ -580,6 +595,7 @@ function renderEvents(main) {
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
+  if ($("#reps")) $("#reps").onclick = () => go({ name: "replies" });
   $("#ppl").onclick = () => go({ name: "people" });
   $("#nts").onclick = () => go({ name: "notes", back: { name: "events" } });
   wireHereCard();
@@ -869,6 +885,115 @@ function renderShot(main, bar) {
   const nx = list[i + 1]; if (nx) shotPic(nx).catch(() => {});      // the next one is ready when you get there
 }
 
+// ── 💬 DM replies → Feedback (DAN-346) ──
+// Screenshot a chat where your clips DM and their answer show → the laptop reads
+// it (who, which event, the answer). Here: one tap saves it as their Feedback
+// answer (✓ may post / ✗ no), the same rules as the laptop's 💬 Replies (lib/dmReply.js).
+const pendingOps = () => sent.concat(queue);
+function repliesOpen() {
+  if (!LIB?.dmOpen) return (snap?.fb || []).filter(it => it.state === "open");
+  return LIB.dmOpen(snap?.fb || [], pendingOps());
+}
+// ⏳ still on the phone / on its way, ⚠ the laptop couldn't, gone once the laptop's copy has it
+function replyState(it) {
+  const mine = pendingOps().filter(o => (o.op === "dm_reply" || o.op === "dm_skip") && o.shot === it.id).pop();
+  const err = phoneErrors(e => (e.op === "dm_reply" || e.op === "dm_skip") && e.shot === it.id)[0];
+  if (err) return { k: "err", t: "⚠ " + err.error };
+  if (mine && it.state === "open" && (mine.answer || mine.op === "dm_skip")) return { k: "wait", t: queue.includes(mine) ? "⏳ on the phone" : "⏳ sent, laptop saves it" };
+  if (it.state === "applied") return { k: "done", t: "✓ saved" + (it.done_by === "auto" ? " by itself" : "") };
+  if (it.state === "skipped") return { k: "done", t: "— not feedback" };
+  return null;
+}
+const replyUrls = {};
+function replyPic(it) {
+  if (!it.th) return Promise.resolve(null);
+  if (!replyUrls[it.id]) replyUrls[it.id] = fileUrl(cfg.folder + "/" + it.th).catch(e => { delete replyUrls[it.id]; throw e; });
+  return replyUrls[it.id];
+}
+function renderReplies(main, bar) {
+  if (!LIB?.dmOpen) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
+  const list = repliesOpen();
+  if (view.done || !list.length) return renderRepliesDone(main, list.length);
+  let i = list.findIndex(x => x.id === view.id);
+  if (i < 0) { i = Math.min(view.i || 0, list.length - 1); view.id = list[i].id; }
+  view.i = i;
+  const it = list[i], pk = view.pick || {};
+  const person = pk.person !== undefined ? pk.person : it.person, event = pk.event !== undefined ? pk.event : it.event;
+  const answer = pk.answer || it.answer;
+  $("#title").textContent = `💬 ${i + 1} / ${list.length}`;
+  const ppl = people().filter(p => !p.t);
+  const who = [...(it.who || []).map(id => ppl.find(p => p.id === id)).filter(Boolean)];
+  const evs = [...(it.events || []), ...snap.events.filter(e => !(it.events || []).some(x => x.id === e.id))].slice(0, 40);
+  const clips = (it.clips || []).filter(id => snap.files.some(f => f.id === id));
+  const todos = LIB.dmTodos(it, pendingOps());
+  const st = replyState(it);
+  main.innerHTML = `<div class="shot">
+      <div class="pic" id="pic">${it.th ? "Loading picture…" : "No picture"}</div>
+      ${st?.k === "err" ? `<div class="err">${esc(st.t)}</div>` : ""}
+      ${it.quote ? `<div class="dm">“${esc(it.quote)}”</div>` : ""}
+      <div class="chips">${LIB.DM_ANSWERS.map(a => `<button data-a="${a.k}" class="${answer === a.k ? "on" : ""}">${a.icon} ${esc(a.label)}</button>`).join("")}</div>
+      <select id="rp"><option value="">${esc(it.header?.[0] ? `who is “${it.header[0]}”?` : "who?")}</option>
+        ${[...who, ...(person && !ppl.some(p => p.id === person.id) ? [person] : []), ...ppl].filter((p, k, a) => a.findIndex(x => x.id === p.id) === k)
+          .map(p => `<option value="${esc(p.id)}" ${person?.id === p.id ? "selected" : ""}>${esc(p.name)}${p.ig ? " @" + esc(p.ig) : ""}</option>`).join("")}</select>
+      <select id="re"><option value="">which event?</option>${evs.map(e =>
+        `<option value="${esc(e.id)}" ${event?.id === e.id ? "selected" : ""}>${esc(e.name)}${e.date ? " · " + esc(e.date) : ""}</option>`).join("")}</select>
+      <div class="muted" style="font-size:12px">${it.how && pk.event === undefined ? `Event from ${esc(LIB.DM_HOW[it.how])}. ` : ""}${it.perm ? `Already ${({ allowed: "✓ allowed", denied: "✗ no", conditions: "✎ conditions" })[it.perm] || it.perm}. ` : ""}${answer ? esc(LIB.dmEffect(answer)) : ""}${it.sure ? " · sure" : ""}</div>
+      ${clips.length ? `<button id="rclips">▶ Their clips (${clips.length})</button>` : ""}
+      ${todos.length ? `<div class="section"><div class="lbl">To do</div><div class="chips">${todos.map(t => `<button data-t="${esc(t.k)}">${
+        t.t === "person" ? "＋ @" + esc(t.h) + " as a person" : t.t === "send" ? "📤 Send their clips" : "✓ I answered their question"}</button>`).join("")}</div></div>` : ""}
+      <button id="rdone" class="ghost" style="margin-top:4px">Done lately ›</button></div>`;
+  bar.hidden = false;
+  bar.innerHTML = `<button id="rskip">Not feedback</button><button id="rlater">Later ›</button>
+    <button id="rgo" class="accent" ${LIB.dmReady(it, answer, person, event) ? "" : "disabled"}>${esc((LIB.dmAnswer(answer)?.icon || "") + " Save")}</button>`;
+  const keep = ch => { view.pick = { ...(view.pick || {}), ...ch }; render(); };
+  main.querySelectorAll("[data-a]").forEach(b => b.onclick = () => keep({ answer: b.dataset.a }));
+  $("#rp").onchange = e => { const p = ppl.find(x => x.id === e.target.value); keep({ person: p ? { id: p.id, name: p.name } : null }); };
+  $("#re").onchange = e => { const ev = evs.find(x => x.id === e.target.value); keep({ event: ev ? { id: ev.id, name: ev.name } : null }); };
+  const next = () => {
+    view.pick = undefined;
+    const rest = repliesOpen();
+    if (!rest.length) { toast("💬 All replies done ✓"); return go({ name: "events" }); }
+    go({ name: "replies", id: rest[Math.min(i, rest.length - 1)].id, i });
+  };
+  $("#rgo").onclick = () => {
+    if (!LIB.dmReady(it, answer, person, event)) return;
+    edit({ op: "dm_reply", shot: it.id, answer, person: person?.id || null, event_id: event?.id || null });
+    toast(`${LIB.dmLine({ ...it, person, event }, answer)} — ${LIB.dmEffect(answer)}${laptopOn() ? "" : " (once the laptop is on)"}`);
+    next();
+  };
+  $("#rskip").onclick = () => { edit({ op: "dm_skip", shot: it.id }); toast("Not feedback — off the list"); next(); };
+  $("#rlater").onclick = () => { view.pick = undefined; go({ name: "replies", id: list[(i + 1) % list.length].id }); };
+  $("#rdone").onclick = () => go({ name: "replies", done: true });
+  if ($("#rclips")) $("#rclips").onclick = () => go({ name: "clip", e: snap.files.find(f => f.id === clips[0]).e, id: clips[0], list: clips, back: { ...view } });
+  main.querySelectorAll("[data-t]").forEach(b => b.onclick = () => {
+    const t = todos.find(x => x.k === b.dataset.t);
+    if (t.t === "person") { newPerson(t.name ? `${t.name} @${t.h}` : "@" + t.h); toast(`＋ @${t.h} — the laptop adds them`); }
+    if (t.t === "send") { if (!person || !event) return toast("Pick who and which event first"); edit({ op: "dm_todo", shot: it.id, key: t.k }); return go({ name: "sendp", e: event.id, pid: person.id }); }
+    edit({ op: "dm_todo", shot: it.id, key: t.k });
+    render();
+  });
+  $("#pic").onclick = () => $("#pic").classList.toggle("big");
+  replyPic(it).then(u => { if (u && view.id === it.id && $("#pic")) $("#pic").innerHTML = `<img src="${esc(u)}" alt="">`; })
+    .catch(e => { if ($("#pic") && view.id === it.id) $("#pic").textContent = navigator.onLine ? "Can't load the picture: " + e.message : "Offline — picture needs signal"; });
+  const nx = list[i + 1]; if (nx) replyPic(nx).catch(() => {});
+}
+// ✓ saved / ⏳ on its way, with ↩ to take a tap back
+function renderRepliesDone(main, openN) {
+  $("#title").textContent = "💬 DM replies";
+  const mine = new Set(pendingOps().filter(o => o.op === "dm_reply" || o.op === "dm_skip").map(o => o.shot));
+  const rows = (snap.fb || []).filter(it => it.state !== "open" || mine.has(it.id)).map(it => ({ it, st: replyState(it) }))
+    .filter(x => x.st);
+  main.innerHTML = `${openN ? `<button id="ropen" class="accent" style="width:100%;margin-bottom:10px">💬 ${openN} waiting for a tap</button>` : `<div class="muted" style="margin-bottom:10px">No replies waiting ✓ — screenshot a chat where your DM and their answer show.</div>`}
+    <div class="list">${rows.map(({ it, st }) => `<div><div class="grow"><div class="t">${esc(LIB.dmLine(it, it.answer || pendingOps().filter(o => o.shot === it.id && o.answer).pop()?.answer))}</div>
+      <div class="muted">${esc(st.t)}</div></div>${it.state !== "open" ? `<button data-undo="${esc(it.id)}">↩</button>` : ""}</div>`).join("") || `<div class="muted">Nothing saved lately</div>`}</div>`;
+  if ($("#ropen")) $("#ropen").onclick = () => go({ name: "replies" });
+  main.querySelectorAll("[data-undo]").forEach(b => b.onclick = () => {
+    edit({ op: "dm_reply", shot: b.dataset.undo, answer: "" });
+    toast("↩ Back in the list — the Feedback answer is taken back");
+    go({ name: "replies", id: b.dataset.undo });
+  });
+}
+
 // ── 👥 People: turn an Unknown into who they really are (DAN-307) ──
 // Rename (+ Instagram) or merge into someone you already have — on the laptop
 // every clip follows (names in file names too). No extra confirm.
@@ -981,7 +1106,8 @@ function renderWho(main) {
       <div style="display:flex;flex-direction:column;gap:8px">
         <input id="wrn" placeholder="Real name" value="${esc(me.rn || "")}" autocomplete="off" enterkeyhint="done">
         <textarea id="wnt" placeholder="Notes">${esc(me.nt || "")}</textarea>
-        <button id="wds" disabled>✓ Save details</button></div></div>
+        <div class="row"><button id="wds" disabled style="flex:1">✓ Save details</button>
+          <button id="wmic" title="Say it — goes into the notes (the laptop writes it down)">🎙</button></div></div></div>
     <div class="section"><div class="lbl">📋 Was at</div>
       <div class="chips">${eventsOf(pid).map(e => `<span class="pill">${esc(e.short || e.name)}</span>`).join("") || `<span class="muted">No event yet</span>`}</div>
       <div class="row"><select id="wev" style="flex:1">${eventOptions(hereNow()?.event_id || "", "— which event? —")}</select>
@@ -999,6 +1125,7 @@ function renderWho(main) {
     toast("Details saved ✓"); render();
   };
   ds.onclick = saveDetails;
+  micButton($("#wmic"), voiceOn("person", pid, `${me.name}'s notes`));
   rn.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); saveDetails(); } };
   const there = () => wat.disabled = !wev.value || whoOf(wev.value).has(pid);
   wev.onchange = there; there();
@@ -1048,6 +1175,94 @@ async function copyText(t) {
 }
 const igHandle = v => (v || "").trim().replace(/^@/, "").replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/[/?].*$/, "");
 
+// ── 🎙 Voice memos (DAN-344): speak instead of typing ──
+// The recording is kept on the phone at once (cache bv-voice) and rides along
+// in the next edits batch; the laptop writes it down (faster-whisper, on the
+// laptop) into the 📝 note, the person's notes or the event's notes.
+// Hold 🎙 (or 📝 at the top) to talk, or tap 🎙 to start and tap ⏹ to stop.
+const canMic = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+const VCACHE = "bv-voice", vKey = k => "voice/" + k;
+async function voiceKeep(key, blob) { const c = await caches.open(VCACHE); await c.put(vKey(key), new Response(blob, { headers: { "content-type": blob.type || "audio/webm" } })); }
+async function voiceBlob(key) { try { const r = await (await caches.open(VCACHE)).match(vKey(key)); return r ? await r.blob() : null; } catch { return null; } }
+async function voiceTidy() {          // recordings the laptop has got (no longer in sent / queue) go
+  try {
+    const keep = new Set(sent.concat(queue).map(o => o.voice).filter(Boolean).map(k => new URL(vKey(k), location.href).href));
+    const c = await caches.open(VCACHE);
+    for (const r of await c.keys()) if (!keep.has(r.url)) await c.delete(r);
+  } catch {}
+}
+const blobB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(blob); });
+// where a note was made: screen, event, time (the time is the edit's own ts)
+function noteWhere(v = view) {
+  const ev = v?.e && snap?.events?.find(e => e.id === v.e);
+  return ["📱 phone", v && v.name !== "events" && v.name !== "notes" ? v.name : "", ev ? (ev.short || ev.name) : ""].filter(Boolean).join(" · ");
+}
+let rec = null;                        // the one recording running: { mr, stream, t0, pill, tick, lock }
+function micStop() { if (rec?.mr?.state === "recording") rec.mr.stop(); else if (rec) rec.stopAsked = true; }
+async function micStart(onDone) {
+  if (rec) return micStop();
+  if (!canMic) return toast("🎙 This phone's browser can't record");
+  const r = rec = { t0: Date.now() };
+  const pill = r.pill = document.createElement("button");
+  pill.className = "recpill"; pill.textContent = "🎙 …";
+  pill.onclick = e => { e.stopPropagation(); micStop(); };
+  document.body.appendChild(pill);
+  const end = () => { clearInterval(r.tick); pill.remove(); try { r.lock?.release(); } catch {} if (rec === r) rec = null; };
+  try {
+    const stream = r.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(t => MediaRecorder.isTypeSupported?.(t));
+    const mr = r.mr = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 24000 } : undefined);
+    const chunks = [];
+    mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    stream.getTracks().forEach(t => { t.onended = () => { if (mr.state === "recording") mr.stop(); }; });
+    mr.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const took = (Date.now() - r.t0) / 1000;
+      end();
+      const blob = new Blob(chunks, { type: (mr.mimeType || type || "audio/webm").split(";")[0] });
+      if (took < 0.6 || blob.size < 500) return toast("🎙 Too short — hold while you talk, or tap and tap ⏹");
+      const key = "v" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      try { await voiceKeep(key, blob); }
+      catch { return toast("🎙 Couldn't keep the recording on this phone"); }
+      onDone(key, blob.type);
+    };
+    try { r.lock = await navigator.wakeLock?.request("screen"); } catch {}
+    r.t0 = Date.now();
+    mr.start(1000);
+    r.tick = setInterval(() => { const s = Math.round((Date.now() - r.t0) / 1000); pill.textContent = `⏹ Stop · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; }, 500);
+    pill.textContent = "⏹ Stop · 0:00";
+    if (r.stopAsked) mr.stop();
+  } catch (e) {
+    end();
+    toast(e?.name === "NotAllowedError"
+      ? (NATIVE && typeof NATIVE.mic !== "function" ? "🎙 The microphone needs the app's update (new APK from the install page)"
+         : NATIVE ? "🎙 Microphone not allowed — allow it for BattleVault in Android settings" : "🎙 Microphone blocked — allow it for this page")
+      : "🎙 No microphone: " + (e?.message || e));
+  }
+}
+// a 🎙 button: tap = start (⏹ stops), hold = talk while held
+function micButton(btn, onDone) {
+  if (!btn) return;
+  if (!canMic) { btn.hidden = true; return; }
+  btn.style.touchAction = "none";
+  btn.onclick = e => e.preventDefault();
+  btn.onpointerdown = e => {
+    e.preventDefault();
+    if (rec) return micStop();
+    const at = Date.now();
+    micStart(onDone);
+    document.addEventListener("pointerup", () => { if (Date.now() - at > 450) micStop(); }, { once: true });
+  };
+}
+const voiceNote = (key, mime, text = "", where = noteWhere()) => {
+  edit({ op: "app_note", temp_id: "note_" + Math.random().toString(36).slice(2, 10), text, where, voice: key, mime });
+  toast("🎙 Noted ✓ — the laptop writes it down");
+};
+const voiceOn = (kind, target, label) => (key, mime) => {
+  edit({ op: "voice_memo", temp_id: "vm_" + Math.random().toString(36).slice(2, 10), kind, target, voice: key, mime });
+  toast(`🎙 Saved ✓ — the laptop writes it into ${label}`);
+};
+
 // ── 📝 To improve (DAN-335): notes about BattleVault itself, same list as the laptop's ──
 function notesList() {
   const mine = sent.concat(queue);
@@ -1055,7 +1270,7 @@ function notesList() {
   for (const o of mine) if (o.op === "app_note_done") done[snap?.idmap?.[o.note] || o.note] = o.done;
   const have = new Set((snap?.notes || []).map(n => n.id));
   const fresh = mine.filter(o => o.op === "app_note" && !have.has(snap?.idmap?.[o.temp_id]))
-    .map(o => ({ id: o.temp_id, text: o.text, where: o.where, at: o.ts, done: false, pending: true }));
+    .map(o => ({ id: o.temp_id, text: o.text || (o.voice ? "🎙 Voice memo" : ""), where: o.where, at: o.ts, done: false, pending: true, vkey: o.voice }));
   return fresh.reverse().concat(snap?.notes || [])
     .map(n => n.id in done ? { ...n, done: done[n.id] } : n);
 }
@@ -1064,16 +1279,18 @@ function renderNotes(main) {
   $("#title").textContent = "📝 To improve";
   const list = notesList(), open = list.filter(n => !n.done), closed = list.filter(n => n.done);
   const row = n => `<div><div class="grow"><div style="${n.done ? "text-decoration:line-through;color:var(--text3)" : ""};white-space:pre-wrap">${esc(n.text)}</div>
+      ${n.vkey ? `<audio controls preload="none" data-vkey="${esc(n.vkey)}" style="width:100%;height:34px;margin:6px 0"></audio>` : ""}
       ${(n.img || []).length ? `<div class="chips" style="margin:6px 0">${n.img.map(p => `<img data-nimg="${esc(p)}" alt="🖼" style="max-width:30%;max-height:120px;border-radius:6px;cursor:pointer">`).join("")}</div>` : ""}
-      <div class="muted">${esc((n.at || "").slice(0, 10))}${n.where ? " · " + esc(n.where) : ""}${n.ticket ? " · " + esc(n.ticket) : ""}${n.pending ? " · ⏳" : ""}</div></div>
+      <div class="muted">${esc((n.at || "").slice(0, 10))}${n.where ? " · " + esc(n.where) : ""}${n.ticket ? " · " + esc(n.ticket) : ""}${n.pending ? " · ⏳" : ""}${n.voice === "waiting" ? " · 🎙 being written down on the laptop" : ""}</div></div>
       <button data-nd="${esc(n.id)}" class="${n.done ? "on" : ""}">✓</button></div>`;
   main.innerHTML = `<textarea id="ntx" placeholder="What annoys you / what should be better?" enterkeyhint="send"></textarea>
-    <button class="accent" id="nadd" style="width:100%;margin:8px 0 12px" disabled>＋ Add note</button>
+    <div class="row" style="margin:8px 0 12px"><button class="accent" id="nadd" style="flex:1" disabled>＋ Add note</button>
+      <button id="nmic" title="Say it instead — hold to talk, or tap to start and ⏹ to stop">🎙 Say it</button></div>
     <div class="list">${open.map(row).join("") || `<div class="muted">No open notes 🎉</div>`}</div>
     ${closed.length ? `<div class="section"><div class="lbl">✓ Done (last 14 days)</div><div class="list">${closed.map(row).join("")}</div></div>` : ""}
     <div class="muted" style="font-size:12px;margin-top:10px">Same list as 📝 on the laptop — it gets them at the next sync.</div>`;
   const tx = $("#ntx"), add = $("#nadd");
-  const where = view.back && view.back.name !== "events" ? `📱 phone · ${view.back.name}` : "📱 phone";
+  const where = noteWhere(view.back);
   tx.oninput = () => add.disabled = !tx.value.trim();
   const save = () => {
     if (!tx.value.trim()) return;
@@ -1081,6 +1298,8 @@ function renderNotes(main) {
     toast("📝 Noted ✓"); tx.value = ""; render();
   };
   add.onclick = save;
+  micButton($("#nmic"), (key, mime) => { voiceNote(key, mime, tx.value.trim(), where); tx.value = ""; render(); });
+  main.querySelectorAll("[data-vkey]").forEach(a => voiceBlob(a.dataset.vkey).then(b => { if (b) a.src = URL.createObjectURL(b); else a.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: "🎙 sent to the laptop" })); }));
   tx.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } };
   // 🖼 the note's screenshots (made on the laptop): loaded when shown, tap = big / small
   main.querySelectorAll("[data-nimg]").forEach(im => {
@@ -1093,7 +1312,7 @@ function renderNotes(main) {
     edit({ op: "app_note_done", note: n.id, done: !n.done });
     render();
   });
-  tx.focus();
+  if (!rec) tx.focus();
 }
 
 // ── 📋 Who was there + "was at" (DAN-333) ──
@@ -1557,6 +1776,7 @@ function renderEvent(main) {
     .sort((a, b) => ro(a || null) - ro(b || null) || a.localeCompare(b));
   if (view.round && !roundsHere.includes(view.round)) view.round = null;
   main.innerHTML = `${notes}
+    <button id="emic" style="width:100%;margin-bottom:10px" title="Hold to talk, or tap to start and ⏹ to stop">🎙 Say a note about this event</button>
     <button class="accent" id="nm" style="width:100%;margin-bottom:10px" ${evStats(ev.id).unnamed ? "" : "disabled"}>✎ Name · ${evStats(ev.id).unnamed} unnamed</button>
     ${unk.length ? `<button id="unk" style="width:100%;margin-bottom:10px;border-color:var(--amber);color:var(--amber)">❓ ${unk.length} unknown — know who they are?</button>
       <div id="unkl" ${view.unk ? "" : "hidden"} class="section" style="margin-top:0;margin-bottom:12px"></div>` : ""}
@@ -1584,6 +1804,7 @@ function renderEvent(main) {
   main.querySelectorAll("[data-c]").forEach(d => d.onclick = () => go({ name: "clip", e: ev.id, id: d.dataset.c, list: fs.map(f => f.id), round: view.round }));
   main.querySelectorAll("[data-rf]").forEach(b => b.onclick = () => { view.round = b.dataset.rf || null; render(); });
   // ✎ Name: round by round from the first unnamed clip, every clip of the event in the list
+  micButton($("#emic"), voiceOn("event", ev.id, "this event's 📝 notes"));
   $("#nm").onclick = () => {
     let list = eventClips(ev.id, view.round, "all");
     if (!list.some(f => !f.people.length)) list = eventClips(ev.id, null, "all");
@@ -1644,11 +1865,12 @@ async function renderClip(main, bar) {
         <span id="vtime"></span><button id="vfs">⛶</button></div>
       <div class="top"><button id="fback">‹</button><div class="ttl"><span></span><small id="frate"></small></div>
         <span class="muted" id="fpos"></span><button id="fdl" title="Download (watermarked)">⬇</button><button id="fdel" title="Delete — to the pCloud Trash">🗑</button>
-        <button id="fnext" title="Next clip">⏭</button><button id="fsync"></button><button id="fmin"></button></div>`;
+        <button id="fmic" title="🎙 Say a note about this clip (goes into the event's notes) — hold, or tap and ⏹">🎙</button><button id="fnext" title="Next clip">⏭</button><button id="fsync"></button><button id="fmin"></button></div>`;
     document.body.prepend(stage);
     $("#fback").onclick = () => go(view.back || { name: "event", e: view.e, round: view.round });   // 🗂 back to Sort when it came from there
     $("#fnext").onclick = () => step(1);
     $("#fdl").onclick = () => download(f);
+    micButton($("#fmic"), voiceOn("clip", f.id, "the event's notes"));
     $("#fq").onclick = e => { e.stopPropagation(); qMenu(); };
     $("#fdel").onclick = () => {
       if (!confirm("Delete this clip? The original, the render and the phone's copy go to the pCloud Trash.")) return;
@@ -2285,7 +2507,16 @@ $("#back").onclick = () => go(view.name === "clip" || view.name === "send" || vi
   : view.name === "sendp" ? { name: "send", e: view.e }
   : view.name === "who" ? (view.back || { name: "people" })
   : view.name === "notes" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
-$("#note").onclick = () => { if (view.name !== "notes") go({ name: "notes", back: { ...view } }); };
+$("#note").onclick = () => { if (noteHeld) { noteHeld = false; return; } if (view.name !== "notes") go({ name: "notes", back: { ...view } }); };
+// 🎙 hold 📝 anywhere = say a note about what's on screen (DAN-344); let go = saved
+let noteHeld = false;
+$("#note").onpointerdown = () => {
+  if (!canMic || rec) return;
+  const at = Date.now();
+  const t = setTimeout(() => { noteHeld = true; const w = noteWhere(view.name === "notes" ? view.back : view); micStart((k, m) => voiceNote(k, m, "", w)); }, 400);
+  document.addEventListener("pointerup", () => { clearTimeout(t); if (Date.now() - at > 400) micStop(); }, { once: true });
+};
+$("#note").oncontextmenu = e => e.preventDefault();
 $("#sync").onclick = () => sync(false);
 addEventListener("online", () => NATIVE && sync(true));
 
