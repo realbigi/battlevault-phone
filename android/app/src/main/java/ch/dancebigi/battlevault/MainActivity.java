@@ -14,6 +14,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -63,6 +64,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCb;
+    private ValueCallback<Uri[]> pickWait;   // 🖼 DAN-349: a file picker the page opened
     private PermissionRequest micWait;      // 🎙 waiting for Android's microphone answer (DAN-344)
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     /** 📲 The in-app update (note #23), while one runs. */
@@ -121,6 +123,23 @@ public class MainActivity extends Activity {
                 leaveFullScreen();
             }
 
+            // 🖼 DAN-349: <input type=file> in the page (note pictures) opens Android's picker
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (pickWait != null) pickWait.onReceiveValue(null);
+                pickWait = cb;
+                try {
+                    Intent i = params.createIntent();
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(Intent.createChooser(i, "Pictures"), 349);
+                    return true;
+                } catch (Exception e) {
+                    pickWait = null;
+                    cb.onReceiveValue(null);
+                    return false;
+                }
+            }
+
             // 🎙 DAN-344: the page's voice memos — only our own page, only the microphone
             @Override
             public void onPermissionRequest(PermissionRequest req) {
@@ -148,6 +167,24 @@ public class MainActivity extends Activity {
         } else {
             checkForUpdate();
         }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != 349 || pickWait == null) return;
+        Uri[] got = null;
+        if (result == RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                int n = data.getClipData().getItemCount();
+                got = new Uri[n];
+                for (int k = 0; k < n; k++) got[k] = data.getClipData().getItemAt(k).getUri();
+            } else if (data.getData() != null) {
+                got = new Uri[]{data.getData()};
+            }
+        }
+        pickWait.onReceiveValue(got);
+        pickWait = null;
     }
 
     @Override
