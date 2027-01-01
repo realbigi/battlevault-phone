@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- 📸 DAN-361: 📸 opens the Instagram app (Android 11+ only lets us see apps we name) -->
+    <queries>
+        <package android:name="com.instagram.android" />
+    </queries>
+
     <application
         android:label="BattleVault"
         android:icon="@mipmap/ic_launcher"

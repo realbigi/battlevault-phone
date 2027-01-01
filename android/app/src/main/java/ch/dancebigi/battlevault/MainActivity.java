@@ -2,11 +2,16 @@ package ch.dancebigi.battlevault;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.content.pm.PackageManager;
 import android.view.View;
 import android.view.ViewGroup;
@@ -329,6 +334,51 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void upload(String id, String url, String filename, String text) { send(id, url, filename, text, false); }
+
+        /** ⬇ DAN-361: a finished clip straight from its pCloud link into the gallery
+         *  (Movies/BattleVault) — Android's own downloader, no copy kept by the app.
+         *  false = couldn't (the page then hands the link to the browser). */
+        @JavascriptInterface
+        @SuppressWarnings("deprecation")
+        public boolean download(String url, String name) {
+            if (!allowed(url)) return false;
+            try {
+                String safe = (name == null || name.isEmpty() ? "battlevault.mp4" : name).replaceAll("[\\\\/:*?\"<>|]", "_");
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                r.setTitle(safe);
+                r.setDescription("BattleVault");
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "BattleVault/" + safe);
+                r.allowScanningByMediaScanner();          // shows up in the gallery (automatic from Android 10 on)
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) return false;
+                dm.enqueue(r);
+                return true;
+            } catch (Exception e) {
+                return false;                             // e.g. Android 7–9 without storage permission
+            }
+        }
+
+        /** 📋 DAN-361: the caption into the clipboard (the WebView's own clipboard API isn't reliable). */
+        @JavascriptInterface
+        public void copy(String text) {
+            runOnUiThread(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Caption", text == null ? "" : text));
+            });
+        }
+
+        /** 📸 DAN-361: open the Instagram app (its website when it isn't installed). */
+        @JavascriptInterface
+        public void openInstagram() {
+            runOnUiThread(() -> {
+                Intent i = getPackageManager().getLaunchIntentForPackage("com.instagram.android");
+                if (i != null) {
+                    try { startActivity(i); return; } catch (Exception ignored) { }
+                }
+                openOutside(Uri.parse("https://www.instagram.com/"));
+            });
+        }
     }
 
     /** Only pCloud, only https — the page can't use the app to reach anything else. */
