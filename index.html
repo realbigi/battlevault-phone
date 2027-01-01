@@ -175,9 +175,10 @@ let focusMin = LS("min") || false;     // focus view with the edit panel hidden
 let LIB = null;
 const libReady = Promise.all([import("./lib/dmMessage.js"), import("./lib/fileState.js"), import("./lib/sendState.js"),
                               import("./lib/nameHandle.js"), import("./lib/categoryKinds.js"), import("./lib/personParts.js"),
-                              import("./lib/dmReply.js")])      // 💬 DM replies (DAN-346)
-  .then(([dm, fs, ss, nh, ck, pp, dr]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr };
-    if (["send", "sendp", "roles", "replies", "events"].includes(view.name)) render(); })
+                              import("./lib/dmReply.js"),       // 💬 DM replies (DAN-346)
+                              import("./lib/eventSettings.js")])  // ⚙ event settings (DAN-348)
+  .then(([dm, fs, ss, nh, ck, pp, dr, es]) => { LIB = { ...dm, ...fs, ...ss, ...nh, ...ck, ...pp, ...dr, ...es };
+    if (["send", "sendp", "roles", "replies", "events", "evset"].includes(view.name)) render(); })
   .catch(e => console.warn("lib", e));
 
 function toast(t) {
@@ -326,9 +327,18 @@ async function pushOnce() {
   // 🎙 recordings go inside the batch (base64); the copies in sent / queue stay small
   const ops = [];
   for (const o of queue) {
-    if (!o.voice) { ops.push(o); continue; }
-    const b = await voiceBlob(o.voice);
-    ops.push(b ? { ...o, audio_b64: await blobB64(b) } : { ...o, text: o.text || "🎙 (the recording was lost on the phone)" });
+    if (!o.voice && !o.images) { ops.push(o); continue; }
+    let x = o;
+    if (o.voice) {
+      const b = await voiceBlob(o.voice);
+      x = b ? { ...x, audio_b64: await blobB64(b) } : { ...x, text: x.text || "🎙 (the recording was lost on the phone)" };
+    }
+    if (o.images) {                   // 🖼 note pictures: same keep-then-send path as recordings
+      const imgs = [];
+      for (const k of o.images) { const b = await voiceBlob(k); if (b) imgs.push({ b64: await blobB64(b), mime: b.type || "image/jpeg" }); }
+      x = { ...x, images_b64: imgs };
+    }
+    ops.push(x);
   }
   const batch = { device: navigator.userAgent.slice(0, 60), at: new Date().toISOString(), ops };
   const name = new Date().toISOString().replace(/[:.]/g, "-") + "-" + Math.random().toString(36).slice(2, 6) + ".json";
@@ -407,7 +417,7 @@ async function sync(quiet) {
 function redrawIfFree(before) {
   const a = document.activeElement;
   const typing = a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.value || document.querySelector(".nb-o:not(:empty)");
-  if (!typing && (!["clip", "person", "shot", "replies", "people", "who", "notes", "sendp", "roles", "sort"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
+  if (!typing && (!["clip", "person", "shot", "replies", "people", "who", "notes", "sendp", "roles", "sort", "evset"].includes(view.name) || snap?.at !== before)) render(); else updateSyncBtn();
 }
 
 // ── edits: queued locally, shown immediately ──
@@ -557,6 +567,7 @@ function render() {
   if (view.name === "notes") return renderNotes(main);
   if (view.name === "roles") return renderRoles(main);
   if (view.name === "sort") return renderSort(main, bar);
+  if (view.name === "evset") return renderEventSettings(main, bar);
 }
 
 // 🗑 deleted on the phone: gone from every list at once; the laptop does the real delete (DAN-336)
@@ -572,11 +583,13 @@ function evStats(eid) {
 function renderEvents(main) {
   $("#title").textContent = "BattleVault";
   const lf = liveFiles();
-  const evs = snap.events.filter(e => lf.some(f => f.e === e.id) || (snap.send || []).some(f => f.e === e.id));
+  const gone = evGone();
+  const evs = snap.events.filter(e => !gone.has(e.id) && (lf.some(f => f.e === e.id) || (snap.send || []).some(f => f.e === e.id)
+    || view.allEv)).map(evShown);
   const active = evs.filter(e => !e.backlog), backlog = evs.filter(e => e.backlog);
   const row = e => { const s = evStats(e.id);
     return `<div data-e="${e.id}"><div class="grow"><div class="t">${esc(e.name)}</div>
-      <div class="muted">${esc(e.date)} · ${s.total} clips</div></div>
+      <div class="muted">${esc(e.date)} · ${s.total} clips${e.done ? " · 🏁 done" : ""}</div></div>
       ${s.unnamed ? `<span class="pill warn">${s.unnamed} unnamed</span>` : `<span class="pill">✓ named</span>`}</div>`; };
   const openNotes = notesList().filter(n => !n.done).length;
   main.innerHTML = `${laptopLine()}${errorsLine()}
@@ -591,9 +604,19 @@ function renderEvents(main) {
     <div class="muted" style="margin-bottom:10px">Laptop snapshot ${esc(snap.at.replace("T", " ").slice(0, 16))}
       ${queue.length ? ` · ${queue.length} edit(s) waiting to send` : ""}</div>
     <div class="list">${active.map(row).join("")}</div>
-    ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}`;
+    ${backlog.length ? `<div class="section"><div class="lbl">📚 Backlog</div><div class="list">${backlog.map(row).join("")}</div></div>` : ""}
+    <div class="row section"><button id="allev" style="flex:1">${view.allEv ? "Only events with clips" : "Show events without clips too"}</button>
+      ${evArchived().length ? `<button id="arch" style="flex:1">🗄 Archived · ${evArchived().length}</button>` : ""}</div>
+    ${view.arch ? `<div class="list section">${evArchived().map(a => `<div><div class="grow"><div class="t">${esc(a.name)}</div>
+      <div class="muted">${esc(a.date)}</div></div><button data-unarch="${esc(a.id)}">Unarchive</button></div>`).join("")}</div>` : ""}`;
   main.querySelectorAll("[data-e]").forEach(d => d.onclick = () => go({ name: "event", e: d.dataset.e }));
   $("#np").onclick = () => go({ name: "person" });
+  $("#allev").onclick = () => go({ ...view, allEv: !view.allEv });
+  if ($("#arch")) $("#arch").onclick = () => go({ ...view, arch: !view.arch });
+  main.querySelectorAll("[data-unarch]").forEach(b => b.onclick = () => {
+    edit({ op: "event_state", event_id: b.dataset.unarch, archived: false });
+    toast("🗄 Unarchived — it's back in the list once the laptop has it"); render();
+  });
   if ($("#shots")) $("#shots").onclick = () => go({ name: "shot", id: shotsLeft()[0].id });
   if ($("#reps")) $("#reps").onclick = () => go({ name: "replies" });
   $("#ppl").onclick = () => go({ name: "people" });
@@ -1186,10 +1209,42 @@ async function voiceKeep(key, blob) { const c = await caches.open(VCACHE); await
 async function voiceBlob(key) { try { const r = await (await caches.open(VCACHE)).match(vKey(key)); return r ? await r.blob() : null; } catch { return null; } }
 async function voiceTidy() {          // recordings the laptop has got (no longer in sent / queue) go
   try {
-    const keep = new Set(sent.concat(queue).map(o => o.voice).filter(Boolean).map(k => new URL(vKey(k), location.href).href));
+    const keep = new Set(sent.concat(queue).flatMap(o => [o.voice, ...(o.images || [])]).concat(notePics)
+      .filter(Boolean).map(k => new URL(vKey(k), location.href).href));
     const c = await caches.open(VCACHE);
     for (const r of await c.keys()) if (!keep.has(r.url)) await c.delete(r);
   } catch {}
+}
+// 🖼 a picture from the gallery / camera, shrunk on the phone (~1600 px JPEG) and kept
+// at once in the same cache as recordings; it rides along in the next edits batch.
+let notePics = [];                     // picked for the note not written yet (keys)
+async function shrinkPic(file) {
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) return file.type?.startsWith("image/") ? file : null;
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  return await new Promise(r => c.toBlob(r, "image/jpeg", 0.85)) || file;
+}
+async function keepPics(files) {
+  const keys = [];
+  for (const f of [...files || []].filter(f => f.type?.startsWith("image/"))) {
+    try {
+      const b = await shrinkPic(f);
+      if (!b) continue;
+      const key = "i" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      await voiceKeep(key, b); keys.push(key);
+    } catch {}
+  }
+  if (!keys.length && files?.length) toast("🖼 Couldn't keep that picture on this phone");
+  return keys;
+}
+function pickPics(onKeys) {            // one picker: gallery or camera (Android asks which)
+  const inp = Object.assign(document.createElement("input"), { type: "file", accept: "image/*", multiple: true });
+  inp.onchange = async () => { const k = await keepPics(inp.files); if (k.length) onKeys(k); };
+  inp.click();
 }
 const blobB64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(blob); });
 // where a note was made: screen, event, time (the time is the edit's own ts)
@@ -1270,9 +1325,14 @@ function notesList() {
   for (const o of mine) if (o.op === "app_note_done") done[snap?.idmap?.[o.note] || o.note] = o.done;
   const have = new Set((snap?.notes || []).map(n => n.id));
   const fresh = mine.filter(o => o.op === "app_note" && !have.has(snap?.idmap?.[o.temp_id]))
-    .map(o => ({ id: o.temp_id, text: o.text || (o.voice ? "🎙 Voice memo" : ""), where: o.where, at: o.ts, done: false, pending: true, vkey: o.voice }));
+    .map(o => ({ id: o.temp_id, text: o.text || (o.voice ? "🎙 Voice memo" : o.images ? "🖼 picture" : ""), where: o.where, at: o.ts, done: false, pending: true, vkey: o.voice,
+                 limg: o.images || [] }));
+  // 🖼 pictures added to a note, shown from the phone until the laptop has them
+  const addPics = {};
+  for (const o of mine) if (o.op === "app_note_image") (addPics[snap?.idmap?.[o.note] || o.note] ||= []).push(...(o.images || []));
   return fresh.reverse().concat(snap?.notes || [])
-    .map(n => n.id in done ? { ...n, done: done[n.id] } : n);
+    .map(n => n.id in done ? { ...n, done: done[n.id] } : n)
+    .map(n => addPics[n.id] ? { ...n, limg: [...(n.limg || []), ...addPics[n.id]] } : n);
 }
 const noteImgs = {};
 function renderNotes(main) {
@@ -1280,23 +1340,45 @@ function renderNotes(main) {
   const list = notesList(), open = list.filter(n => !n.done), closed = list.filter(n => n.done);
   const row = n => `<div><div class="grow"><div style="${n.done ? "text-decoration:line-through;color:var(--text3)" : ""};white-space:pre-wrap">${esc(n.text)}</div>
       ${n.vkey ? `<audio controls preload="none" data-vkey="${esc(n.vkey)}" style="width:100%;height:34px;margin:6px 0"></audio>` : ""}
-      ${(n.img || []).length ? `<div class="chips" style="margin:6px 0">${n.img.map(p => `<img data-nimg="${esc(p)}" alt="🖼" style="max-width:30%;max-height:120px;border-radius:6px;cursor:pointer">`).join("")}</div>` : ""}
+      ${(n.img || []).length || (n.limg || []).length ? `<div class="chips" style="margin:6px 0">${(n.img || []).map(p => `<img data-nimg="${esc(p)}" alt="🖼" style="max-width:30%;max-height:120px;border-radius:6px;cursor:pointer">`).join("")}${(n.limg || []).map(k => `<img data-limg="${esc(k)}" alt="🖼 ⏳" style="max-width:30%;max-height:120px;border-radius:6px;cursor:pointer">`).join("")}</div>` : ""}
       <div class="muted">${esc((n.at || "").slice(0, 10))}${n.where ? " · " + esc(n.where) : ""}${n.ticket ? " · " + esc(n.ticket) : ""}${n.pending ? " · ⏳" : ""}${n.voice === "waiting" ? " · 🎙 being written down on the laptop" : ""}</div></div>
-      <button data-nd="${esc(n.id)}" class="${n.done ? "on" : ""}">✓</button></div>`;
+      ${n.done ? "" : `<button data-npic="${esc(n.id)}" title="Add a picture to this note">🖼</button>`}<button data-nd="${esc(n.id)}" class="${n.done ? "on" : ""}">✓</button></div>`;
   main.innerHTML = `<textarea id="ntx" placeholder="What annoys you / what should be better?" enterkeyhint="send"></textarea>
     <div class="row" style="margin:8px 0 12px"><button class="accent" id="nadd" style="flex:1" disabled>＋ Add note</button>
+      <button id="npic" title="A picture from the gallery or the camera">🖼</button>
       <button id="nmic" title="Say it instead — hold to talk, or tap to start and ⏹ to stop">🎙 Say it</button></div>
+    <div class="chips" id="npics">${notePics.map(k => `<img data-limg="${esc(k)}" data-unpick="${esc(k)}" alt="🖼" title="Tap to take it out" style="max-height:80px;border-radius:6px">`).join("")}</div>
     <div class="list">${open.map(row).join("") || `<div class="muted">No open notes 🎉</div>`}</div>
     ${closed.length ? `<div class="section"><div class="lbl">✓ Done (last 14 days)</div><div class="list">${closed.map(row).join("")}</div></div>` : ""}
     <div class="muted" style="font-size:12px;margin-top:10px">Same list as 📝 on the laptop — it gets them at the next sync.</div>`;
   const tx = $("#ntx"), add = $("#nadd");
   const where = noteWhere(view.back);
-  tx.oninput = () => add.disabled = !tx.value.trim();
+  const can = () => add.disabled = !tx.value.trim() && !notePics.length;
+  tx.oninput = can; can();
   const save = () => {
-    if (!tx.value.trim()) return;
-    edit({ op: "app_note", temp_id: "note_" + Math.random().toString(36).slice(2, 10), text: tx.value.trim(), where });
-    toast("📝 Noted ✓"); tx.value = ""; render();
+    if (!tx.value.trim() && !notePics.length) return;
+    edit({ op: "app_note", temp_id: "note_" + Math.random().toString(36).slice(2, 10), text: tx.value.trim() || "🖼 picture", where,
+           ...(notePics.length ? { images: notePics } : {}) });
+    toast("📝 Noted ✓"); tx.value = ""; notePics = []; render();
   };
+  // 🖼 pick (or paste) pictures for the note being written; kept on the phone at once
+  const draft = () => { const t = tx.value; render(); const n = $("#ntx"); if (n) n.value = t; $("#nadd").disabled = !t.trim() && !notePics.length; };
+  $("#npic").onclick = () => pickPics(keys => { notePics = notePics.concat(keys); draft(); });
+  tx.onpaste = async e => {
+    const f = [...(e.clipboardData?.files || [])].filter(x => x.type.startsWith("image/"));
+    if (!f.length) return;
+    e.preventDefault();
+    const keys = await keepPics(f);
+    if (keys.length) { notePics = notePics.concat(keys); draft(); }
+  };
+  main.querySelectorAll("[data-unpick]").forEach(im => im.onclick = () => { notePics = notePics.filter(k => k !== im.dataset.unpick); draft(); });
+  main.querySelectorAll("[data-npic]").forEach(b => b.onclick = () => pickPics(keys => {
+    edit({ op: "app_note_image", temp_id: "ni_" + Math.random().toString(36).slice(2, 10), note: b.dataset.npic, images: keys });
+    toast("🖼 Added ✓"); render();
+  }));
+  main.querySelectorAll("[data-limg]").forEach(im => voiceBlob(im.dataset.limg).then(b => {
+    if (b) im.src = URL.createObjectURL(b); else im.alt = "🖼 sent to the laptop";
+  }));
   add.onclick = save;
   micButton($("#nmic"), (key, mime) => { voiceNote(key, mime, tx.value.trim(), where); tx.value = ""; render(); });
   main.querySelectorAll("[data-vkey]").forEach(a => voiceBlob(a.dataset.vkey).then(b => { if (b) a.src = URL.createObjectURL(b); else a.replaceWith(Object.assign(document.createElement("span"), { className: "muted", textContent: "🎙 sent to the laptop" })); }));
@@ -1754,7 +1836,9 @@ function wmState(f) {
 }
 function renderEvent(main) {
   const ev = snap.events.find(e => e.id === view.e);
-  $("#title").textContent = ev.short || ev.name;
+  if (!ev || evGone().has(ev.id)) return go({ name: "events" });
+  const shown = evShown(ev);
+  $("#title").textContent = shown.short_name || shown.name;
   const fs = eventClips(ev.id);
   const tabs = [["todo", "To name"], ["unrated", "Unrated"], ["best", "★ 4+"], ["all", "All"]];
   // 📝 the event's notes, read-only (written on the laptop, DAN-263)
@@ -1776,7 +1860,8 @@ function renderEvent(main) {
     .sort((a, b) => ro(a || null) - ro(b || null) || a.localeCompare(b));
   if (view.round && !roundsHere.includes(view.round)) view.round = null;
   main.innerHTML = `${notes}
-    <button id="emic" style="width:100%;margin-bottom:10px" title="Hold to talk, or tap to start and ⏹ to stop">🎙 Say a note about this event</button>
+    <div class="row" style="margin-bottom:10px"><button id="emic" style="flex:1" title="Hold to talk, or tap to start and ⏹ to stop">🎙 Say a note about this event</button>
+      <button id="eset" title="⚙ Event settings — everything the laptop's settings can change">⚙ Settings</button></div>
     <button class="accent" id="nm" style="width:100%;margin-bottom:10px" ${evStats(ev.id).unnamed ? "" : "disabled"}>✎ Name · ${evStats(ev.id).unnamed} unnamed</button>
     ${unk.length ? `<button id="unk" style="width:100%;margin-bottom:10px;border-color:var(--amber);color:var(--amber)">❓ ${unk.length} unknown — know who they are?</button>
       <div id="unkl" ${view.unk ? "" : "hidden"} class="section" style="margin-top:0;margin-bottom:12px"></div>` : ""}
@@ -1837,6 +1922,7 @@ function renderEvent(main) {
     }
   }
   $("#snd").onclick = () => go({ name: "send", e: ev.id });
+  $("#eset").onclick = () => go({ name: "evset", e: ev.id });
   $("#rls").onclick = () => go({ name: "roles", e: ev.id });
   $("#srt").onclick = () => go({ name: "sort", e: ev.id });
   if ($("#off")) $("#off").onclick = () => offTap(ev);
@@ -1847,6 +1933,248 @@ function renderEvent(main) {
   };
   $("#wwt").onclick = () => { $("#wwl").hidden = !$("#wwl").hidden; };
   main.querySelectorAll("[data-wp]").forEach(b => b.onclick = () => go({ name: "who", pid: b.dataset.wp, back: { ...view } }));
+}
+
+// ── ⚙ Event settings (DAN-348): everything the laptop's settings form changes ──
+// The form is the laptop's (lib/eventSettings.js); a save sends only the fields
+// that changed, the laptop applies them with its own update_event.
+const evPending = () => sent.concat(queue).filter(o => /^event_(settings|state|wm2|delete)$/.test(o.op));
+function evGone() {                  // deleted, or archived (and not unarchived again) on the phone
+  const g = new Set();
+  for (const o of evPending()) {
+    if (o.op === "event_delete" || (o.op === "event_state" && o.archived)) g.add(o.event_id);
+    else if (o.op === "event_state" && o.archived === false) g.delete(o.event_id);
+  }
+  return g;
+}
+const evArchived = () => {
+  const back = new Set(evPending().filter(o => o.op === "event_state" && o.archived === false).map(o => o.event_id));
+  return (snap.archived || []).filter(a => !back.has(a.id));
+};
+// the event in the settings form's shape, with edits not yet in the laptop's copy on top
+function evShown(ev) {
+  const st = ev.set || {};
+  const out = { id: ev.id, type: st.type || "event", name: ev.name || "", short_name: ev.short || "", date: ev.date || "",
+    time_blocks: ev.blocks || [], folder_path: st.folder_path || "", location: st.location || "",
+    location_lat: st.location_lat ?? null, location_lon: st.location_lon ?? null,
+    event_kind: st.event_kind || "", watermark_enabled: ev.watermark_enabled !== false,
+    camera_luts: st.camera_luts || [], default_lut: st.default_lut || "", camera_looks: st.camera_looks || [],
+    crop_vertical: !!st.crop_vertical, bracket_structure: ev.bracket || [],
+    categories: (ev.categories || []).map(c => ({ name: c.name || "", rounds: c.rounds || [],
+      ...(c.watermark === false ? { watermark: false } : {}) })),
+    notes: ev.notes || "", backlog: !!ev.backlog, done: !!st.done,
+    wm2_layout: st.wm2_layout || "", wm2: !!st.wm2, wm_override: st.wm_override || {} };
+  for (const o of evPending()) {
+    if (o.event_id !== ev.id) continue;
+    if (o.op === "event_settings") {
+      const set = { ...o.set };
+      if (set.categories) set.categories = set.categories.map(({ was, ...c }) => c);
+      Object.assign(out, set);
+    }
+    if (o.op === "event_state") for (const k of ["done", "backlog"]) if (k in o) out[k] = !!o[k];
+    if (o.op === "event_wm2") { out.wm2_layout = o.layout || ""; out.wm2 = !!o.layout && (out.wm2 || !!o.png);
+      out.wm_override = Object.fromEntries(["position", "margin", "wm2_scale"].filter(k => o[k] !== "" && o[k] != null).map(k => [k, String(o[k])])); }
+  }
+  return out;
+}
+function renderEventSettings(main, bar) {
+  const ev = snap.events.find(e => e.id === view.e);
+  if (!ev || evGone().has(ev.id)) return go({ name: "events" });
+  if (!LIB?.settingsPatch) { main.innerHTML = `<div class="center muted">Loading…</div>`; return; }
+  const L = LIB;
+  if (!view.form) {                    // opened: the form starts as the event is now
+    const now = evShown(ev);
+    view.orig = JSON.parse(JSON.stringify(now));
+    view.form = JSON.parse(JSON.stringify(now));
+    view.form.categories.forEach(c => c.was = c.name);
+    view.orig.categories.forEach(c => c.was = c.name);
+    view.wm = { layout: now.wm2_layout, png: "", position: now.wm_override.position || "",
+                margin: now.wm_override.margin || "", wm2_scale: now.wm_override.wm2_scale || "", rerender: false };
+  }
+  const f = view.form, w = view.wm;
+  $("#title").textContent = "⚙ " + (f.short_name || f.name || "Event");
+  const opt = (v, cur, label = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
+  const lutSel = (id, cur, none) => `<select data-lut="${id}" ${f.watermark_enabled ? "" : "disabled"}>${opt("", cur, none)}${
+    [...new Set([...(snap.luts || []), ...(cur ? [cur] : [])])].map(n => opt(n, cur, "🎞 " + n)).join("")}</select>`;
+  const cats = f.categories.map(c => c.name).filter(Boolean);
+  const roundBtns = (rounds, attr) => [...new Set([...L.ROUNDS, ...rounds])].map(r =>
+    `<button ${attr}="${esc(r)}" class="${rounds.includes(r) ? "on" : ""}">${esc(r)}${L.ROUNDS.includes(r) ? "" : " ✕"}</button>`).join("");
+  const lbl = t => `<div class="lbl bv-label" style="font-size:11px;margin-bottom:4px">${t}</div>`;
+  const dirty = Object.keys(L.settingsPatch(view.orig, f)).length;
+  main.innerHTML = `${laptopLine()}${errorsLine()}
+    <div class="section">${lbl("Type")}<div class="chips">
+      <button data-type="event" class="${f.type === "event" ? "on" : ""}">🎬 Battle</button>
+      <button data-type="shoot" class="${f.type === "shoot" ? "on" : ""}">📸 Shoot</button></div></div>
+    <div class="section">${lbl("Full event name")}<input data-k="name" value="${esc(f.name)}" placeholder="International Dance Battle 2026"></div>
+    <div class="grid2 section"><div>${lbl("Abbreviation")}<input data-k="short_name" value="${esc(f.short_name)}" placeholder="IDB"></div>
+      <div>${lbl("Date")}<input data-k="date" type="date" value="${esc(f.date)}"></div></div>
+    <div class="section">${lbl("🕐 When were you there (per day)")}
+      ${f.time_blocks.map((b, i) => `<div class="here" style="margin-bottom:6px;padding:8px">
+        <div class="row"><input type="date" data-tb="${i}" data-tk="day" value="${esc(b.day)}" style="flex:1">
+          <button data-tbx="${i}" title="Remove this time" style="flex:none">✕</button></div>
+        <div class="row" style="margin-top:6px"><span class="muted">arrived</span><input type="time" data-tb="${i}" data-tk="from" value="${esc(b.from || "")}">
+          <span class="muted">left</span><input type="time" data-tb="${i}" data-tk="to" value="${esc(b.to || "")}"></div>
+        ${!b.to ? `<div class="muted" style="color:var(--teal)">📍 still there</div>` : ""}
+        ${cats.length ? `<select data-tb="${i}" data-tk="category" style="margin-top:6px">${opt("", b.category || "", "→ no category")}${cats.map(c => opt(c, b.category || "", "→ " + c)).join("")}</select>` : ""}
+      </div>`).join("")}
+      <button id="tbadd">＋ ${f.time_blocks.length ? "Another day / time" : "When were you there?"}</button>
+      <div class="muted" style="margin-top:4px">Clips, photos and screenshots from these times come into this event by themselves. Left earlier than arrived = after midnight.</div></div>
+    <div class="section">${lbl("Event folder on disk")}<input data-k="folder_path" value="${esc(f.folder_path)}" placeholder="P:\\…">
+      <div class="muted">Changing name, code, date or place renames the pCloud folder on the laptop, as there.</div></div>
+    <div class="section">${lbl("Where — studio, club or place")}
+      <input data-k="location" list="evplaces" value="${esc(f.location)}" placeholder="OS Dance Studio, Hai Phong — or paste a Google Maps link">
+      <datalist id="evplaces">${(snap.event_places || []).map(p => `<option value="${esc(p.label)}">`).join("")}</datalist>
+      <div class="muted">${f.location_lat != null ? "📍 on the map" : "A Google Maps link (Share → Copy link) becomes the place on the laptop."}
+        <a href="https://www.google.com/maps/search/${encodeURIComponent(f.location || "")}" target="_blank" style="color:var(--teal)">🗺 Find on Google Maps</a></div></div>
+    <div class="section">${lbl("What kind of event — paid renders first")}<div class="chips">${L.EVENT_KINDS.map(([k, l]) =>
+      `<button data-kind="${k}" class="${f.event_kind === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="section">${lbl("Watermark — off delivers the untouched originals")}<div class="chips">
+      <button data-wme="1" class="${f.watermark_enabled ? "on" : ""}">💧 Watermark</button>
+      <button data-wme="0" class="${!f.watermark_enabled ? "on" : ""}">🚫 No watermark</button></div></div>
+    <div class="section">${lbl("Colour grade — a LUT per camera source")}
+      ${L.GRADE_CAMERAS.map(c => `<div style="margin-bottom:6px"><div class="muted">${esc(c.label)}</div>${lutSel("g:" + c.key, L.camLut(f.camera_luts, c.key), "— no grade —")}</div>`).join("")}
+      ${!f.watermark_enabled ? `<div class="muted">Grading rides on the watermark pass — switch Watermark on to use it.</div>`
+        : !(snap.luts || []).length ? `<div class="muted">No LUTs known yet — the laptop lists its LUT folder within 10 minutes.</div>` : ""}</div>
+    <div class="section">${lbl("Signature look (stage 2) — after normalizing, so all cameras match")}
+      ${L.LOOK_CAMERAS.map(c => `<div style="margin-bottom:6px"><div class="muted">${esc(c.label)} · ${esc(c.note)}</div>${lutSel("l:" + c.key, L.camLut(f.camera_looks, c.key), "— no look —")}</div>`).join("")}</div>
+    <div class="section">${lbl("Vertical crop — centre-crop landscape (DJI) clips to 9:16")}<div class="chips">
+      <button data-crop="0" class="${!f.crop_vertical ? "on" : ""}">↔ Keep original</button>
+      <button data-crop="1" class="${f.crop_vertical ? "on" : ""}">↕ Crop to vertical</button></div></div>
+    ${f.type === "event" ? `<div class="section">${lbl(f.categories.length ? "Categories & their brackets" : "Bracket structure")}
+      ${!f.categories.length ? `<div class="chips">${roundBtns(f.bracket_structure, "data-br")}</div>
+        <div class="row"><input id="brc" placeholder="Custom round…"><button id="brcadd">Add</button></div>
+        <div class="muted" style="margin:6px 0">No categories — one bracket. Add categories when the event has several competitions (1vs1, 2vs2…).</div>` : ""}
+      ${f.categories.map((c, i) => `<div class="here" style="padding:10px;margin-bottom:8px">
+        <div class="row"><input data-cn="${i}" value="${esc(c.name)}" placeholder="Category name (1vs1, 2vs2, Vibes…)" style="flex:1">
+          <button data-cx="${i}" class="danger" title="Remove this category" style="flex:none">✕</button></div>
+        <div class="chips"><button data-cw="${i}" class="${c.watermark === false ? "" : "on"}">${c.watermark === false ? "🚫 No watermark" : "💧 Watermark"}</button></div>
+        <div class="muted">Rounds in this category</div>
+        <div class="chips">${roundBtns(c.rounds, `data-cr="${i}" data-r`)}</div>
+        <div class="row"><input data-crc="${i}" placeholder="Custom round…"><button data-crcadd="${i}" style="flex:none">Add</button></div>
+        ${!c.rounds.length ? `<div class="muted">No rounds — clips go straight into <b>${esc(c.name || "this category")}/</b>.</div>` : ""}
+      </div>`).join("")}
+      <div class="chips"><button id="cadd">＋ Add category</button>${L.QUICK_CATEGORIES.filter(q => !cats.some(c => c.toLowerCase() === q.toLowerCase()))
+        .map(q => `<button data-cq="${esc(q)}">＋ ${esc(q)}</button>`).join("")}</div></div>` : ""}
+    <div class="section">${lbl("📝 Notes — what I remember, how it felt")}<textarea data-k="notes" rows="4">${esc(f.notes)}</textarea></div>
+    <button class="accent" id="essave" style="width:100%;margin-top:14px" ${dirty ? "" : "disabled"}>${dirty ? "Save settings" : "Nothing changed"}</button>
+
+    <div class="section" style="margin-top:26px">${lbl("💧₂ Second watermark — the event's logo next to @dancebigi")}
+      <div class="chips"><button data-wl="" class="${!w.layout ? "on" : ""}">None</button>
+        <button data-wl="lr" class="${w.layout === "lr" ? "on" : ""}">↔ Side-by-side</button>
+        <button data-wl="tb" class="${w.layout === "tb" ? "on" : ""}">↕ Stacked</button></div>
+      ${w.layout ? `<label class="row" style="gap:10px"><span class="pill">${w.png ? "✓ New PNG — replace" : ev.set?.wm2 ? "Replace the current PNG" : "Choose the PNG"}</span>
+          <input type="file" id="wmpng" accept="image/png,image/*" style="display:none">
+          ${w.png ? `<img src="${w.png}" style="height:28px;background:#333;border-radius:4px;padding:2px">` : ev.set?.wm2 ? `<span class="muted">✓ PNG on file</span>` : ""}</label>
+        ${!w.png && !ev.set?.wm2 ? `<div class="err">Pick a transparent PNG so it overlays cleanly.</div>` : ""}` : ev.set?.wm2 ? `<div class="muted">Saving with “None” removes the second watermark.</div>` : ""}
+      <div class="grid2" style="margin-top:8px"><div><div class="muted">Position</div><select id="wmpos">${opt("", w.position, "General setting")}${L.WM_POSITIONS.map(p => opt(p, w.position)).join("")}</select></div>
+        <div><div class="muted">Margin (empty = general)</div><input id="wmmar" type="number" value="${esc(w.margin)}" placeholder="general"></div></div>
+      ${w.layout ? `<div class="muted" style="margin-top:8px">Event logo size: ${w.wm2_scale === "" ? "general" : "×" + Number(w.wm2_scale).toFixed(2)}</div>
+        <div class="row"><input id="wmsc" type="range" min="0.6" max="2.5" step="0.05" value="${esc(w.wm2_scale === "" ? 1.35 : w.wm2_scale)}" style="flex:1;padding:0">
+          <button id="wmscg">general</button></div>` : ""}
+      <label class="row" style="margin-top:8px"><input type="checkbox" id="wmrr" ${w.rerender ? "checked" : ""} style="width:auto">
+        <span>Redo the clips already watermarked (in place — sent links keep working)</span></label>
+      <button id="wmsave" style="width:100%;margin-top:8px" ${w.layout && !w.png && !ev.set?.wm2 ? "disabled" : ""}>💧 Save watermark</button></div>
+
+    <div class="section" style="margin-top:26px">${lbl("This event")}
+      <div class="grid2"><button id="esdone">${f.done ? "↩ Not done" : "🏁 Done — sent out"}</button>
+        <button id="esbl">${f.backlog ? "↩ Out of the backlog" : "📚 To the backlog"}</button>
+        <button id="esarch">🗄 Archive</button><button id="esdel" class="danger">🗑 Delete event</button></div>
+      <div class="muted" style="margin-top:6px">Delete removes the event and its clip records from BattleVault (the files stay on pCloud), as on the laptop.</div></div>`;
+  const redraw = () => { const y = scrollY; renderEventSettings(main, bar); scrollTo(0, y); };
+  // typing keeps the keyboard: text fields update the form without a redraw
+  main.querySelectorAll("[data-k]").forEach(el => el.oninput = () => {
+    f[el.dataset.k] = el.value;
+    if (el.dataset.k === "location") { const p = (snap.event_places || []).find(x => x.label === el.value);
+      f.location_lat = p?.lat ?? null; f.location_lon = p?.lon ?? null; }
+    const d = Object.keys(L.settingsPatch(view.orig, f)).length;
+    $("#essave").disabled = !d; $("#essave").textContent = d ? "Save settings" : "Nothing changed";
+  });
+  main.querySelectorAll("[data-type]").forEach(b => b.onclick = () => { f.type = b.dataset.type; redraw(); });
+  main.querySelectorAll("[data-kind]").forEach(b => b.onclick = () => { f.event_kind = b.dataset.kind; redraw(); });
+  main.querySelectorAll("[data-wme]").forEach(b => b.onclick = () => { f.watermark_enabled = b.dataset.wme === "1"; redraw(); });
+  main.querySelectorAll("[data-crop]").forEach(b => b.onclick = () => { f.crop_vertical = b.dataset.crop === "1"; redraw(); });
+  main.querySelectorAll("[data-lut]").forEach(s => s.onchange = () => {
+    const [kind, key] = s.dataset.lut.split(":");
+    if (kind === "g") f.camera_luts = L.setCamLut(f.camera_luts, key, s.value);
+    else f.camera_looks = L.setCamLut(f.camera_looks, key, s.value, true);
+    redraw();
+  });
+  main.querySelectorAll("[data-tb]").forEach(el => el.onchange = () => {
+    const b = f.time_blocks[+el.dataset.tb], k = el.dataset.tk;
+    if (k === "category" && !el.value) delete b.category; else b[k] = el.value || (k === "to" ? null : "");
+    redraw();
+  });
+  main.querySelectorAll("[data-tbx]").forEach(b => b.onclick = () => { f.time_blocks.splice(+b.dataset.tbx, 1); redraw(); });
+  $("#tbadd").onclick = () => {
+    const last = f.time_blocks[f.time_blocks.length - 1];
+    let day = f.date || dayOf(new Date());
+    if (last?.day) { const d = new Date(last.day + "T12:00:00"); d.setDate(d.getDate() + 1); day = dayOf(d); }
+    f.time_blocks.push({ day, from: last?.from || "14:00", to: last?.to || "23:00" }); redraw();
+  };
+  main.querySelectorAll("[data-br]").forEach(b => b.onclick = () => { f.bracket_structure = L.toggleRound(f.bracket_structure, b.dataset.br); redraw(); });
+  if ($("#brcadd")) $("#brcadd").onclick = () => { const v = $("#brc").value.trim();
+    if (v && !f.bracket_structure.includes(v)) f.bracket_structure = [...f.bracket_structure, v]; redraw(); };
+  main.querySelectorAll("[data-cn]").forEach(el => el.oninput = () => { f.categories[+el.dataset.cn].name = el.value;
+    $("#essave").disabled = false; $("#essave").textContent = "Save settings"; });
+  main.querySelectorAll("[data-cn]").forEach(el => el.onchange = redraw);
+  main.querySelectorAll("[data-cx]").forEach(b => b.onclick = () => {
+    const c = f.categories[+b.dataset.cx];
+    if (c.was && !confirm(`Remove the category “${c.name}”? Its clips keep their category on the laptop until you sort them again.`)) return;
+    f.categories.splice(+b.dataset.cx, 1); redraw();
+  });
+  main.querySelectorAll("[data-cw]").forEach(b => b.onclick = () => { const c = f.categories[+b.dataset.cw];
+    if (c.watermark === false) delete c.watermark; else c.watermark = false; redraw(); });
+  main.querySelectorAll("[data-cr]").forEach(b => b.onclick = () => { const c = f.categories[+b.dataset.cr];
+    c.rounds = L.toggleRound(c.rounds, b.dataset.r); redraw(); });
+  main.querySelectorAll("[data-crcadd]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.crcadd, v = main.querySelector(`[data-crc="${i}"]`).value.trim(), c = f.categories[i];
+    if (!v) return;
+    if (!c.rounds.includes(v)) c.rounds = [...c.rounds, v];
+    // the laptop's offer: the same custom round for the other battle categories
+    const others = f.categories.filter((o, j) => j !== i && o.rounds.length && !o.rounds.includes(v) && o.name.trim());
+    if (others.length && confirm(`Also add ${v} to ${others.map(o => o.name).join(", ")}?`)) others.forEach(o => o.rounds = [...o.rounds, v]);
+    redraw();
+  });
+  if ($("#cadd")) $("#cadd").onclick = () => { f.categories.push({ name: "", rounds: [] }); redraw();
+    main.querySelector(`[data-cn="${f.categories.length - 1}"]`)?.focus(); };
+  main.querySelectorAll("[data-cq]").forEach(b => b.onclick = () => { f.categories.push({ name: b.dataset.cq, rounds: [] }); redraw(); });
+  $("#essave").onclick = () => {
+    if (!f.name.trim()) return toast("The event needs a name");
+    f.categories = f.categories.filter(c => c.name.trim());
+    const set = L.settingsPatch(view.orig, f);
+    if (!Object.keys(set).length) return toast("Nothing changed");
+    const off = set.categories ? L.newlyNoWatermark(view.orig.categories, set.categories) : [];
+    const trash = off.length > 0 && confirm(`${off.join(", ")}: no watermark now. Move the watermarked copies already made there to the pCloud trash?`);
+    edit({ op: "event_settings", event_id: ev.id, set, ...(trash ? { trash_nowm: true } : {}) });
+    view.form = null;
+    toast("⚙ Saved — the laptop applies it" + (laptopOn() ? "" : " once it's on")
+      + (set.camera_luts || set.camera_looks || set.crop_vertical != null ? " · redo the watermarks to apply grade / crop" : ""));
+    go({ name: "event", e: ev.id });
+  };
+  // 💧₂ second watermark
+  main.querySelectorAll("[data-wl]").forEach(b => b.onclick = () => { w.layout = b.dataset.wl; redraw(); });
+  if ($("#wmpng")) $("#wmpng").onchange = e => { const file = e.target.files?.[0]; if (!file) return;
+    const r = new FileReader(); r.onload = () => { w.png = r.result; redraw(); }; r.readAsDataURL(file); };
+  $("#wmpos").onchange = e => { w.position = e.target.value; };
+  $("#wmmar").oninput = e => { w.margin = e.target.value; };
+  if ($("#wmsc")) { $("#wmsc").oninput = e => { w.wm2_scale = e.target.value; }; $("#wmsc").onchange = redraw;
+    $("#wmscg").onclick = () => { w.wm2_scale = ""; redraw(); }; }
+  $("#wmrr").onchange = e => { w.rerender = e.target.checked; };
+  $("#wmsave").onclick = () => {
+    edit({ op: "event_wm2", event_id: ev.id, layout: w.layout, png: w.layout ? w.png : "",
+           position: w.position, margin: w.margin, wm2_scale: w.layout ? w.wm2_scale : "", rerender: w.rerender });
+    toast("💧 Watermark saved" + (w.rerender ? " — the laptop re-renders the clips" : " — new renders use it"));
+    view.form = null; go({ name: "event", e: ev.id });
+  };
+  // 🏁 📚 🗄 🗑 — the laptop's own switches
+  $("#esdone").onclick = () => { edit({ op: "event_state", event_id: ev.id, done: !f.done }); view.form = null;
+    toast(f.done ? "↩ Reopened" : "🏁 Done"); go({ name: "event", e: ev.id }); };
+  $("#esbl").onclick = () => { edit({ op: "event_state", event_id: ev.id, backlog: !f.backlog }); view.form = null;
+    toast(f.backlog ? "Back in the active list" : "📚 In the backlog — stays in the cloud"); go({ name: "event", e: ev.id }); };
+  $("#esarch").onclick = () => { if (!confirm(`Archive ${f.name}? It leaves the lists; 🗄 Archived on the start screen brings it back.`)) return;
+    edit({ op: "event_state", event_id: ev.id, archived: true }); toast("🗄 Archived"); go({ name: "events" }); };
+  $("#esdel").onclick = () => { if (!confirm(`Delete ${f.name} and all its clip records from BattleVault? This can't be undone.`)) return;
+    edit({ op: "event_delete", event_id: ev.id }); toast("🗑 Deleted"); go({ name: "events" }); };
 }
 
 async function renderClip(main, bar) {
@@ -2503,7 +2831,7 @@ function newPerson(text) {
   return temp_id;
 }
 
-$("#back").onclick = () => go(view.name === "clip" || view.name === "send" || view.name === "roles" || view.name === "sort" ? { name: "event", e: view.e, round: view.round }
+$("#back").onclick = () => go(["clip", "send", "roles", "sort", "evset"].includes(view.name) && snap?.events.some(e => e.id === view.e) ? { name: "event", e: view.e, round: view.round }
   : view.name === "sendp" ? { name: "send", e: view.e }
   : view.name === "who" ? (view.back || { name: "people" })
   : view.name === "notes" ? (view.back || { name: "events" }) : { name: "events" });   // person / people → events
