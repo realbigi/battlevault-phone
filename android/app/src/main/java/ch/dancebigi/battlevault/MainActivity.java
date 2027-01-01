@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.WebChromeClient;
@@ -62,6 +63,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private View fullView;
     private WebChromeClient.CustomViewCallback fullCb;
+    private PermissionRequest micWait;      // 🎙 waiting for Android's microphone answer (DAN-344)
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     /** 📲 The in-app update (note #23), while one runs. */
     private Updater updater;
@@ -118,6 +120,23 @@ public class MainActivity extends Activity {
             public void onHideCustomView() {
                 leaveFullScreen();
             }
+
+            // 🎙 DAN-344: the page's voice memos — only our own page, only the microphone
+            @Override
+            public void onPermissionRequest(PermissionRequest req) {
+                runOnUiThread(() -> {
+                    boolean ours = req.getOrigin() != null && HOST.equals(req.getOrigin().getHost());
+                    boolean mic = java.util.Arrays.asList(req.getResources()).contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                    if (!ours || !mic) { req.deny(); return; }
+                    if (checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) {
+                        req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    } else {
+                        if (micWait != null) micWait.deny();
+                        micWait = req;
+                        requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 344);
+                    }
+                });
+            }
         });
 
         keepShare(getIntent());
@@ -132,6 +151,17 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(code, perms, res);
+        if (code != 344 || micWait == null) return;
+        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED)
+            micWait.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+        else micWait.deny();
+        micWait = null;
+    }
+
+    /** The page checks for this: this app lets it use the microphone (DAN-344). */
+        @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (Updater.ACTION_STATUS.equals(intent.getAction())) {   // Android's installer reporting back
@@ -227,6 +257,10 @@ public class MainActivity extends Activity {
         /** The page checks for this: this app serves <page>/__bvstream (DAN-330). */
         @JavascriptInterface
         public int streamProxy() { return 1; }
+
+        /** The page checks for this: this app lets it use the microphone (DAN-344). */
+        @JavascriptInterface
+        public int mic() { return 1; }
 
         /** The shared text once, then "" — on start-up and when a share arrives (DAN-324). */
         @JavascriptInterface
