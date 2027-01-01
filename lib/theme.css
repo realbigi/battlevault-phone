@@ -1,0 +1,69 @@
+/* BattleVault look — ONE style sheet for the laptop app and the phone (DAN-345).
+   The laptop loads it from here (src/theme.js imports it). The phone is published
+   on its own, so it loads a copy, phone-app/lib/theme.css, made by
+     node tools/phone_lib.mjs
+   and tests/test_phone_theme.py fails while the copy differs. Change colours,
+   fonts, buttons, chips and cards HERE, then copy.
+
+   Laptop components use the .bv-* classes (<Btn> → .bv-btn, <Card> → .bv-card,
+   <Tag> → .bv-tag). The phone puts class="bv-ui" on <body>, so its plain
+   <button>, .pill, .list cards and headings get the very same rules.
+   Sizes and layout stay with each app (the phone keeps big touch targets). */
+/* Fonts (Syne titles, DM Sans text, DM Mono labels) are loaded by each app with a
+   non-blocking <link> — not imported from this file: that would hold up the phone's first
+   paint on a weak signal. Same address in both: tests/test_phone_theme.py. */
+
+:root{
+  --bg:#0c0c0e;--bg2:#131316;--bg3:#1a1a1f;--bg4:#22222a;
+  --border:rgba(255,255,255,0.06);--border2:rgba(255,255,255,0.12);--border3:rgba(255,255,255,0.2);
+  --text:#ededf0;--text2:#9090a0;--text3:#505060;
+  --accent:#c8ff00;--accent2:#a0cc00;--accent-dim:rgba(200,255,0,0.10);--accent-dim2:rgba(200,255,0,0.05);
+  --on-accent:#0a0a0c;
+  --purple:#a090ff;--purple-dim:rgba(160,144,255,0.12);
+  --teal:#00d4b4;--teal-dim:rgba(0,212,180,0.10);
+  --amber:#ffb020;--amber-dim:rgba(255,176,32,0.10);
+  --red:#ff5555;--red-dim:rgba(255,85,85,0.10);
+  --pink:#ff80c0;--pink-dim:rgba(255,128,192,0.10);
+  --r:8px;--rl:13px;
+  --fh:'Syne',sans-serif;--fb:'DM Sans',sans-serif;--fm:'DM Mono',monospace;
+}
+
+html,body{background:var(--bg);color:var(--text);font-family:var(--fb)}
+::-webkit-scrollbar{width:4px;height:4px}::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
+
+/* ── fields ── */
+input,textarea,select{background:var(--bg3);border:1px solid var(--border2);color:var(--text);font-family:var(--fb);
+  border-radius:var(--r);outline:none;transition:border-color .15s}
+input:focus,textarea:focus,select:focus{border-color:var(--accent)}
+
+/* ── buttons: the look (each app sets its own size) ── */
+.bv-btn,.bv-ui button{background:var(--bg3);border:1px solid var(--border2);color:var(--text2);border-radius:var(--r);
+  font-family:var(--fb);font-weight:500;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+.bv-btn.accent,.bv-ui button.accent,.bv-ui button.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.bv-btn.danger,.bv-ui button.danger{background:var(--red-dim);border-color:var(--red);color:var(--red)}
+.bv-btn.purple,.bv-ui button.purple{background:var(--purple-dim);border-color:var(--purple);color:var(--purple)}
+.bv-btn.teal,.bv-ui button.teal{background:var(--teal-dim);border-color:var(--teal);color:var(--teal)}
+.bv-btn.amber,.bv-ui button.amber{background:var(--amber-dim);border-color:var(--amber);color:var(--amber)}
+.bv-btn.outline,.bv-ui button.outline{background:transparent;border-color:var(--border2);color:var(--text2)}
+.bv-btn.off,.bv-ui button:disabled{opacity:.38;pointer-events:none}
+/* the laptop's button size */
+.bv-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;
+  padding:8px 16px;font-size:13px;user-select:none}
+.bv-btn.small{padding:5px 11px;font-size:12px}
+
+/* ── cards ── */
+.bv-card,.bv-ui .list > div,.bv-ui .here{background:var(--bg2);border:1px solid var(--border);border-radius:var(--rl)}
+.bv-card.accent,.bv-ui .here.on{border-color:var(--accent)}
+.bv-ui .here.warn{border-color:var(--amber)}
+
+/* ── chips / tags: --c picks the colour (default grey) ── */
+.bv-tag,.bv-ui .pill{--c:var(--text2);display:inline-flex;align-items:center;padding:2px 8px;border-radius:20px;font-size:11px;
+  font-weight:500;font-family:var(--fm);white-space:nowrap;color:var(--c);
+  background:color-mix(in srgb,var(--c) 9%,transparent);border:1px solid color-mix(in srgb,var(--c) 19%,transparent)}
+.bv-ui .pill.warn{--c:var(--amber)}
+
+/* ── type ── */
+.bv-title,.bv-ui header h1{font-family:var(--fh);font-weight:800;letter-spacing:-.5px}
+.bv-ui .list .t{font-family:var(--fh);font-weight:700}
+.bv-label,.bv-ui .section > .lbl{color:var(--text3);font-family:var(--fm);text-transform:uppercase;letter-spacing:.07em}
+.bv-label{font-size:10px}

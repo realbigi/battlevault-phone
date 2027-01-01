@@ -4,52 +4,48 @@
 <meta name="referrer" content="no-referrer"><!-- pCloud refuses file links fetched with a foreign Referer ("invalid link referer") -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#111214">
+<meta name="theme-color" content="#0c0c0e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon-192.png">
 <title>BattleVault</title>
+<!-- the look (colours, fonts, buttons, chips, cards) is the laptop's own sheet, copied here — DAN-345 -->
+<link rel="stylesheet" href="lib/theme.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&amp;family=Syne:wght@400;500;600;700;800&amp;family=DM+Sans:ital,wght@0,300;0,400;0,500;1,300&amp;display=swap" media="print" onload="this.media='all'"><!-- fonts: never block the first paint -->
 <style>
-  :root { --bg:#111214; --card:#1b1d21; --line:#2a2d33; --text:#eceef1; --text2:#a8adb7; --text3:#6f7581;
-          --accent:#ff5a36; --teal:#2ec4b6; --amber:#f4b740; }
+  /* phone layout and sizes only; the look comes from lib/theme.css (body.bv-ui) */
+  :root { --card:var(--bg2); --line:var(--border2); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 -apple-system, system-ui, sans-serif; }
+  html, body { margin:0; font-size:15px; line-height:1.4; }
   body { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
   header { position:sticky; top:0; z-index:5; background:var(--bg); display:flex; align-items:center; gap:10px;
            padding:12px 14px; border-bottom:1px solid var(--line); }
-  header h1 { font-size:17px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
-           padding:9px 13px; cursor:pointer; }
-  button.accent { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-  a.btnlink { display:inline-block; padding:14px 22px; border-radius:12px; text-decoration:none; font-size:17px;
-    background:var(--accent); color:#fff; font-weight:600; margin:8px 0; }
-  button.on { background:var(--teal); border-color:var(--teal); color:#071a18; font-weight:600; }
-  button:disabled { opacity:.45; }
-  input { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
-          padding:10px 12px; width:100%; }
+  header h1 { font-size:19px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button { font-size:inherit; line-height:inherit; padding:9px 13px; }
+  a.btnlink { display:inline-block; padding:14px 22px; border-radius:var(--rl); text-decoration:none; font-size:17px;
+    background:var(--accent); color:var(--on-accent); font-weight:600; margin:8px 0; }
+  input { font-size:inherit; padding:10px 12px; width:100%; }
   main { padding:12px 14px 90px; }
   .muted { color:var(--text3); font-size:13px; }
   .row { display:flex; gap:8px; align-items:center; }
-  .list > div { display:flex; gap:10px; align-items:center; padding:12px; background:var(--card);
-                border:1px solid var(--line); border-radius:12px; margin-bottom:8px; }
+  .list > div { display:flex; gap:10px; align-items:center; padding:12px; margin-bottom:8px; }
   .list .grow { flex:1; min-width:0; }
   .list .t { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .pill { font-size:12px; padding:2px 8px; border-radius:20px; background:#262930; color:var(--text2); white-space:nowrap; }
-  .pill.warn { background:#3a2c12; color:var(--amber); }
+  .pill { font-size:12px; }
   .tabs { display:flex; gap:6px; margin-bottom:12px; overflow-x:auto; }
   .tabs button { padding:6px 12px; font-size:13px; white-space:nowrap; }
-  video { width:100%; max-height:58vh; background:#000; border-radius:12px; display:block; }
+  video { width:100%; max-height:58vh; background:#000; border-radius:var(--rl); display:block; }
   .stars { display:flex; gap:4px; justify-content:center; margin:12px 0; }
   .stars button { font-size:28px; background:none; border:none; padding:2px 6px; color:var(--text3); }
   .stars button.lit { color:var(--amber); }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
   .chips button { padding:6px 11px; font-size:14px; border-radius:20px; }
   .section { margin-top:14px; }
-  .section > .lbl { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--text3); margin-bottom:4px; }
+  .section > .lbl { font-size:11px; margin-bottom:4px; }
   .bar { position:fixed; left:0; right:0; bottom:0; display:flex; gap:8px; padding:10px 14px calc(10px + env(safe-area-inset-bottom));
-         background:rgba(17,18,20,.96); border-top:1px solid var(--line); }
+         background:rgba(12,12,14,.96); border-top:1px solid var(--border); }
   .bar button { flex:1; }
   /* 🗂 Sort: what to do with the picked clips, over the list (DAN-339) */
   .bar:has(.sheet) { z-index:6; background:var(--bg); }
@@ -57,30 +53,27 @@
   .bar .sheet button { flex:none; }
   .bar .sheet .row > *, .bar .sheet .grid2 > * { min-width:0; }
   .bar[hidden] { display:none; }   /* display:flex above would beat the hidden attribute */
-  .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#2b2f36; padding:10px 16px;
-           border-radius:10px; font-size:14px; z-index:20; max-width:90vw; }
+  .toast { position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:var(--bg3); border:1px solid var(--border2);
+           padding:10px 16px; border-radius:var(--r); font-size:14px; z-index:20; max-width:90vw; }
   .center { text-align:center; padding:40px 10px; }
-  .here { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px; }
-  .here.on { border-color:var(--teal); }
-  .here.warn { border-color:var(--amber); }
+  .here { padding:12px; margin-bottom:12px; }
   .here .big { width:100%; font-size:17px; padding:13px; }
   .here .row button { flex:1; }
   /* 📸 New screenshots (DAN-283) */
   .shot { display:flex; flex-direction:column; gap:10px; }
-  .shot .pic { background:#000; border-radius:12px; min-height:120px; display:flex; align-items:center; justify-content:center;
+  .shot .pic { background:#000; border-radius:var(--rl); min-height:120px; display:flex; align-items:center; justify-content:center;
                overflow:hidden; color:var(--text3); font-size:13px; }
   .shot .pic img { width:100%; max-height:42vh; object-fit:cover; object-position:top; display:block; }
   .shot .pic.big img { max-height:none; object-fit:contain; }
-  textarea { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
+  textarea { font-size:inherit; line-height:inherit;
              padding:10px 12px; width:100%; min-height:64px; resize:vertical; }
-  .laptop { font-size:12px; margin-bottom:8px; padding:6px 10px; border-radius:10px; background:var(--card); border:1px solid var(--line); }
+  .laptop { font-size:12px; margin-bottom:8px; padding:6px 10px; border-radius:var(--r); background:var(--bg2); border:1px solid var(--border); }
   .laptop.off { border-color:var(--amber); color:var(--amber); }
   .err { font-size:13px; color:var(--amber); margin:6px 0; }
-  .dm { white-space:pre-wrap; font-size:13px; background:var(--card); border:1px solid var(--line); border-radius:10px;
+  .dm { white-space:pre-wrap; font-size:13px; background:var(--bg2); border:1px solid var(--border); border-radius:var(--r);
         padding:10px; max-height:34vh; overflow-y:auto; color:var(--text2); }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  select { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:10px;
-           padding:10px 12px; width:100%; }
+  select { font-size:inherit; padding:10px 12px; width:100%; }
 
   /* ── focus view: the clip fills the phone, controls float over it ── */
   body.focus header { display:none; }
@@ -90,7 +83,7 @@
   #stage .top { position:absolute; top:0; left:0; right:0; display:flex; gap:8px; align-items:center;
                 padding:calc(8px + env(safe-area-inset-top)) 10px 18px;
                 background:linear-gradient(rgba(0,0,0,.7), transparent); }
-  #stage .top .ttl { flex:1; min-width:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 1px 3px #000; }
+  #stage .top .ttl { flex:1; min-width:0; font-family:var(--fh); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 1px 3px #000; }
   #stage .top .ttl small { display:block; font-weight:400; font-size:12px; color:var(--amber); }
   #stage .top button { background:rgba(30,32,36,.75); border-color:rgba(255,255,255,.12); padding:7px 11px; }
   #stage .msg { position:absolute; top:46%; left:0; right:0; text-align:center; color:var(--text2); padding:0 30px; pointer-events:none; }
@@ -101,7 +94,7 @@
   body.focus .stars { margin:2px 0 4px; }
   body.focus .section { margin-top:6px; }
   body.focus .chips button { background:rgba(30,32,36,.8); }
-  body.focus .chips button.on { background:var(--teal); }
+  body.focus .chips button.on { background:var(--accent); }
   body.focus input { background:rgba(30,32,36,.85); }
   body.focus.min main, body.focus.min .bar { display:none; }
   /* panel open: the clip plays in the space above it; ▾ watch gives it the whole screen */
@@ -125,11 +118,11 @@
   #stage .qmenu { position:absolute; right:10px; top:calc(88px + env(safe-area-inset-top)); z-index:4; display:flex; flex-direction:column;
                   gap:6px; background:rgba(20,21,24,.95); border:1px solid rgba(255,255,255,.12); border-radius:12px; padding:8px; }
   #stage .qmenu button { text-align:left; padding:8px 12px; }
-  #stage .qmenu button.on { background:var(--teal); }
+  #stage .qmenu button.on { background:var(--accent); color:var(--on-accent); }
   #stage .qmenu small { display:block; color:var(--text2); font-size:11px; }
 </style>
 </head>
-<body>
+<body class="bv-ui">
 <header><button id="back" hidden>‹</button><h1 id="title">BattleVault</h1><button id="note" title="📝 To improve — a note about BattleVault itself">📝</button><button id="sync">⟳</button></header>
 <main id="main"></main>
 <div id="bar" class="bar" hidden></div>
@@ -1298,7 +1291,7 @@ function renderSort(main, bar) {
     ${tab === "check" ? `<div class="muted" style="margin-bottom:8px">Broken files and clips much shorter than the rest — probably a mistake.</div>` : ""}
     <div class="row" style="margin-bottom:8px"><span class="muted" style="flex:1">${tab === "unsorted" && !list.length ? "All sorted 🎉" : "Tap clips to pick them · ▶ plays"}</span>
       ${list.length ? `<button id="selall">${sel.size === list.length ? "None" : "All"}</button>` : ""}</div>
-    <div class="list">${list.map(f => `<div data-s="${f.id}" style="${sel.has(f.id) ? "border-color:var(--teal);background:#16302d" : ""}">
+    <div class="list">${list.map(f => `<div data-s="${f.id}" style="${sel.has(f.id) ? "border-color:var(--accent);background:var(--accent-dim)" : ""}">
         <div style="width:22px;text-align:center">${sel.has(f.id) ? "✓" : "○"}</div>
         <div class="grow"><div class="t">${f.people.length ? esc(f.people.map(personName).join(" & ")) : esc(f.name)}</div>
           <div class="muted">${esc(isSortedClip(f) ? spotLabel(f) : "unsorted")}${f.dur ? " · " + fmt(f.dur) : ""}${f.at ? " · " + new Date(f.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}

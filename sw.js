@@ -1,10 +1,11 @@
 // App shell cache — the phone app opens with no signal. Videos and pCloud API
 // calls always go to the network (they aren't cached here).
-const SHELL = "bv-shell-v22";
+const SHELL = "bv-shell-v23";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png",
   // the laptop's own Send / clip rules, copied by tools/phone_lib.mjs (DAN-334)
   "lib/dmMessage.js", "lib/personParts.js", "lib/categoryKinds.js", "lib/captionCredits.js",
   "lib/fileState.js", "lib/sendState.js", "lib/nameHandle.js",   // + name / @handle (DAN-337)
+  "lib/theme.css",   // the one style sheet, same as the laptop (DAN-345)
   "mpegts.js"];   // plays pCloud's 720p stream (DAN-330)
 self.addEventListener("install", e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", e => e.waitUntil(
